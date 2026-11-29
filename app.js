@@ -400,6 +400,12 @@
     days.forEach(x => (db.history[x] && db.history[x].rows || []).forEach(r => { if (r.sub && !isE(r.sub) && !BREAKS.has(r.slot)) c[r.sub] = (c[r.sub] || 0) + 1; }));
     return c;
   }
+  // ISL_RULE: 'day' = يوم واحد بالأسبوع (حصتين فيه حد أقصى) · 'two' = حصتين بالأسبوع كله
+  const ISL_RULE = 'two';
+  function islBlocked(id, tdy) {
+    const wk = weekCovers(date)[id] || 0, today = tdy[id] || 0;
+    return ISL_RULE === 'day' ? (wk > 0 || today >= 2) : (wk + today >= 2);
+  }
   function historyCounts(excludeDate) {
     const cnt = {}, abs = {}, last = {}, swA = {}, swB = {}, ref = {}, duty = {};
     let emg = 0;
@@ -513,6 +519,8 @@
     const wkN = id => (wk[id] || 0) + (tdy[id] || 0);
     // المشرفون: تأمين واحد بالأسبوع كحد أقصى (وفي صفوف إشرافهم فقط)
     if (!isB) for (let i = list.length - 1; i >= 0; i--) if (supOf(list[i].id).length && wkN(list[i].id) >= SUP_WEEK_CAP) list.splice(i, 1);
+    // قسم التربية الإسلامية (قرار أ. طلال 29 نوفمبر): اللي كمّل حصتين تأمين بالأسبوع ما ينعرض عليه أي تأمين لين نهاية الأسبوع
+    if (!isB) for (let i = list.length - 1; i >= 0; i--) if (list[i].dept === ISL_DEPT && islBlocked(list[i].id, tdy)) list.splice(i, 1);
     // 4 حصص في اليوم حد أقصى: اللي عنده 3 (حصصه + تأميناته اليوم) ياخذ الرابعة عادي، واللي عنده 4 ما ياخذ خامسة أبد (طلب المدير المساعد)
     if (!isB) for (let i = list.length - 1; i >= 0; i--) { const id = list[i].id; if (dayCells(ctx, id).filter(x => !NON_TEACHING.has(x.cell.t)).length + (tdy[id] || 0) >= DAY_HEAVY) list.splice(i, 1); }
     // غياب معلم رياضة: يغطيه معلمو الرياضة بس (تلقائي) — وغير الرياضة ما يدخل عنهم
@@ -567,7 +575,7 @@
       const old = prev.get(`${n.absent}|${n.slot}`);
       // بعد إرسال اليوم: التكليفات المرسلة تنقفل (ما تتغير لو انضاف غائب جديد) — «إعادة التوزيع» بس يفكها
       const keep = !resetManual && old && old.sub && (old.m || lock);
-      return { ...n, sub: keep ? old.sub : '', m: !resetManual && old ? !!old.m : false, lk: !!(keep && !old.m), refused: old && old.refused ? old.refused : [] };
+      return { ...n, sub: keep ? old.sub : '', m: !resetManual && old ? !!old.m : false, lk: !!(keep && !old.m), refused: old && old.refused ? old.refused : [], ...(old && old.ds ? { ds: old.ds } : {}) };
     });
     // تحقق من صلاحية اليدوي والمقفول
     rows.filter(r => r.m || r.lk).forEach(r => { if (r.sub && !(isE(r.sub) ? emergencyFree(r, rows).includes(r.sub) : candidates(r, rows, hist, ctx).some(c => c.t.id === r.sub))) { r.sub = ''; r.m = false; r.lk = false; } });
@@ -1338,16 +1346,20 @@
     openSwap() { document.querySelector('.tab[data-tab="swaps"]').click(); },
     swapRanked(sw, it) { return swapOptions(sw, it, historyCounts(date)).filter(o => !o.covering).map(o => ({ b: o.b, s2: o.s2, t2: o.t2 })); },
     // يطبّق رد معلم: اعتذار (يضاف للمعتذرين) والبديل الجديد اللي اختاره التطبيق
-    applyRefusal(iso, key, refused, next) {
+    applyRefusal(iso, key, refused, next, sig) {
       if (iso !== date) return false;
       let changed = false;
       if (key.kind === 'swap') {
         const sw = state.swaps.find(x => x.a === key.absent && x.items.some(i => i.s === key.slot)); const it = sw && sw.items.find(x => x.s === key.slot);
         if (!it) return false;
+        if (sig && it.ds === sig) return false;
+        if (sig) { it.ds = sig; changed = true; }
         if (next && next.b && (it.b !== next.b || it.s2 !== next.s2)) { Object.assign(it, { b: next.b, s2: next.s2, t2: next.t2 || '', m: true, none: false }); changed = true; }
         if (!next && it.b && refused.includes(it.b)) { Object.assign(it, { b: '', s2: '', t2: '', m: false, none: true }); changed = true; }
       } else {
         const r = state.rows.find(x => x.absent === key.absent && x.slot === key.slot); if (!r) return false;
+        if (sig && r.ds === sig) return false;
+        if (sig) { r.ds = sig; changed = true; }
         const merged = [...new Set(refused)];
         if (JSON.stringify(merged) !== JSON.stringify(r.refused || [])) { r.refused = merged; changed = true; }
         if (next && r.sub !== next) { r.sub = next; r.m = true; changed = true; }

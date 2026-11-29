@@ -178,13 +178,22 @@
   const logOf = (c, act, extra) => [...(c.log || []), { tid: ME, name: me.name, act, at: now(), ...extra }];
   const accept = id => tx(id, c => c && c.to === ME && c.status === 'pending' ? { ...c, status: 'accepted', log: logOf(c, 'accepted'), updatedAt: now() } : null);
   const undoAccept = id => tx(id, c => c && c.to === ME && c.status === 'accepted' ? { ...c, status: 'pending', log: logOf(c, 'undo'), updatedAt: now() } : null);
-  function refuse(id, note, act) {
+  // تكليفات اليوم كلها (مرة وحدة) عشان البديل التلقائي ما يتجاوز حد التكليفين باليوم ولا يتعارض بنفس الحصة
+  const dayOnce = iso => new Promise(res => { let un = null, done = false; const t = setTimeout(() => { done = true; res(null); }, 6000); un = S.watch('assign', ['date', '==', iso], list => { if (done) return; done = true; clearTimeout(t); setTimeout(() => un && un(), 0); res(list); }); });
+  const DAY_CAP = 2;
+  async function refuse(id, note, act) {
+    const day = await dayOnce(id.slice(0, 10)).catch(() => null);
+    const okNext = (nid, c) => {
+      if (!day) return true;
+      const live = day.filter(d => d.id !== c.id && d.to === nid && d.status !== 'cancelled' && d.status !== 'none' && d.status !== 'emergency');
+      return live.length < DAY_CAP && !live.some(d => d.slot === c.slot);
+    };
     return tx(id, c => {
       if (!c || c.to !== ME || (c.status !== 'pending' && c.status !== 'accepted')) return null;
       const refused = [...new Set([...(c.refused || []), ME])];
       const mine = c.kind === 'swap' ? { s2: c.s2, s2Name: c.s2Name, s2Time: c.s2Time, t2: c.t2 } : {};
       const n = { ...c, refused, log: logOf(c, act, { note, mine }), updatedAt: now(), auto: true };
-      const next = (c.backups || []).find(b => !refused.includes(typeof b === 'string' ? b : b.b));
+      const next = (c.backups || []).find(b => { const nid = typeof b === 'string' ? b : b.b; return !refused.includes(nid) && okNext(nid, c); });
       if (next) {
         const nid = typeof next === 'string' ? next : next.b;
         Object.assign(n, { to: nid, toName: (c.names || {})[nid] || '', status: 'pending' });

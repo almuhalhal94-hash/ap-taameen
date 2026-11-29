@@ -91,14 +91,20 @@
       const iso = A.date, want = desired(), ids = new Set(want.map(w => w.id));
       if (manual && !want.length) { A.toast('ما فيه تأمين أو تبديل لهذا اليوم'); return; }
       NUDGE = !!manual && nudge && !!sentDays()[iso];
-      for (const w of want) await S.tx('assign/' + w.id, cur => merged(cur, w));
+      // لو تغيّر تكليف (إسناد من القائمة أو رد معلم) وهذا الإرسال شغّال، ما نكتب فوقه
+      const sigP = d => JSON.stringify([d.to || '', d.emg || '', d.status || '', (d.refused || []).length, (d.log || []).length]);
+      const seen = new Map(docs.filter(d => d.date === iso).map(d => [d.id, sigP(d)]));
+      let skipped = 0;
+      const fresh = (cur, id) => !cur || !seen.has(id) || seen.get(id) === sigP(cur);
+      for (const w of want) await S.tx('assign/' + w.id, cur => { if (!fresh(cur, w.id)) { skipped++; return null; } return merged(cur, w); });
       NUDGE = false;
       const gone = docs.filter(d => d.date === iso && !ids.has(d.id) && d.status !== 'cancelled');
       const foreign = gone.filter(d => d.dev && d.dev !== DEV);
       let okForeign = false;
       if (foreign.length && manual) okForeign = await A.ask(`تنبيه: فيه ${foreign.length} تكليف لهذا اليوم انرسل من جهاز ثاني، ومو موجود في سجل هذا الجهاز:\n${foreign.slice(0, 8).map(d => '• ' + (d.slotName || '') + ' ' + (d.c || '') + ' — ' + (d.toName || d.absentName || '')).join('\n')}\n\nتبي تلغيها؟ (لو مو متأكد اختر «لا» وراجع الجهاز الثاني)`, 'نعم، ألغها');
       if (foreign.length && !manual) A.toast(`فيه ${foreign.length} تكليف من جهاز ثاني ما انلغى — راجعها`);
-      for (const d of gone) if (!d.dev || d.dev === DEV || okForeign) await S.set('assign/' + d.id, { status: 'cancelled', updatedAt: now(), dev: DEV });
+      for (const d of gone) if (!d.dev || d.dev === DEV || okForeign) await S.tx('assign/' + d.id, cur => { if (!cur || !fresh(cur, d.id)) { if (cur) skipped++; return null; } return { ...cur, status: 'cancelled', updatedAt: now(), dev: DEV }; });
+      if (skipped) A.toast(`${skipped} تكليف تغيّر أثناء الإرسال فتركناه مثل ما هو — راجع القائمة`);
       if (!sentDays()[iso]) { sentDays()[iso] = true; A.saveSettings(); }
       if (manual) A.toast(`✓ تم الإرسال لـ ${new Set(want.map(w => w.to).filter(Boolean)).size} معلم — يطلع لهم في التطبيق الحين`);
     } catch (e) { console.warn(e); A.toast('تعذّر الإرسال — تأكد من الاتصال'); }
@@ -189,7 +195,8 @@
       for (const d of docs) {
         if (d.status === 'cancelled' || !(d.log || []).some(l => l.act !== 'accepted' && l.act !== 'reassigned')) continue;
         const next = d.kind === 'swap' ? (d.to ? { b: d.to, s2: d.s2, t2: d.t2 } : null) : (d.to || (d.emg ? 'E:' + d.emg : null));
-        A.applyRefusal(d.date, { kind: d.kind, absent: d.absent, slot: d.slot }, d.refused, next);
+        // نطبّق بس لو التكليف نفسه تغيّر من آخر مرة (عشان تعديلك في الجدول قبل الإرسال ما يرجع)
+        A.applyRefusal(d.date, { kind: d.kind, absent: d.absent, slot: d.slot }, d.refused, next, JSON.stringify([d.to || '', d.emg || '', d.refused || []]));
       }
     }
     renderResp(); badge();
