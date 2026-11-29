@@ -578,7 +578,9 @@
       return { ...n, sub: keep ? old.sub : '', m: !resetManual && old ? !!old.m : false, lk: !!(keep && !old.m), refused: old && old.refused ? old.refused : [], ...(old && old.ds ? { ds: old.ds } : {}) };
     });
     // تحقق من صلاحية اليدوي والمقفول
-    rows.filter(r => r.m || r.lk).forEach(r => { if (r.sub && !(isE(r.sub) ? emergencyFree(r, rows).includes(r.sub) : candidates(r, rows, hist, ctx).some(c => c.t.id === r.sub))) { r.sub = ''; r.m = false; r.lk = false; } });
+    // اللي مطابق للتكليف المرسل فعلًا للمعلم (أسندته الإدارة) يظل مثل ما هو، حتى لو خالف قواعد التوزيع
+    const sentSub = r => { try { const x = r.ds ? JSON.parse(r.ds) : null; return x ? (x[0] || (x[1] ? 'E:' + x[1] : '')) : null; } catch (e) { return null; } };
+    rows.filter(r => r.m || r.lk).forEach(r => { if (r.sub && sentSub(r) === r.sub) return; if (r.sub && !(isE(r.sub) ? emergencyFree(r, rows).includes(r.sub) : candidates(r, rows, hist, ctx).some(c => c.t.id === r.sub))) { r.sub = ''; r.m = false; r.lk = false; } });
     const pending = rows.filter(r => !r.m && !r.lk);
     pending.forEach(r => { r.sub = ''; });
     while (pending.length && db.settings.coverMode !== 'manual') {
@@ -1352,13 +1354,13 @@
       if (key.kind === 'swap') {
         const sw = state.swaps.find(x => x.a === key.absent && x.items.some(i => i.s === key.slot)); const it = sw && sw.items.find(x => x.s === key.slot);
         if (!it) return false;
-        if (sig && it.ds === sig) return false;
+        if (sig && it.ds === sig && (it.b || '') === ((next && next.b) || '')) return false;
         if (sig) { it.ds = sig; changed = true; }
         if (next && next.b && (it.b !== next.b || it.s2 !== next.s2)) { Object.assign(it, { b: next.b, s2: next.s2, t2: next.t2 || '', m: true, none: false }); changed = true; }
         if (!next && it.b && refused.includes(it.b)) { Object.assign(it, { b: '', s2: '', t2: '', m: false, none: true }); changed = true; }
       } else {
         const r = state.rows.find(x => x.absent === key.absent && x.slot === key.slot); if (!r) return false;
-        if (sig && r.ds === sig) return false;
+        if (sig && r.ds === sig && (r.sub || '') === (next || '')) return false;
         if (sig) { r.ds = sig; changed = true; }
         const merged = [...new Set(refused)];
         if (JSON.stringify(merged) !== JSON.stringify(r.refused || [])) { r.refused = merged; changed = true; }
