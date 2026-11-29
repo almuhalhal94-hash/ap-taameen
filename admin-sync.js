@@ -302,9 +302,11 @@
     return out;
   }
   const RANKW = ['الأول', 'الثاني', 'الثالث', 'الرابع'];
+  // الإداري اللي عنده تأمين ثاني بنفس الحصة ما ينعرض (ما يصير عنده حصتين بنفس الوقت)
+  const busyEmg = (d, n) => docs.some(x => x.id !== d.id && x.date === d.date && x.slot === d.slot && x.status !== 'cancelled' && !x.to && x.emg === n);
   const emgNames = () => (A.settings.emergency || '').split('\n').map(x => x.trim()).filter(Boolean);
   const assignOpts = d => `<optgroup label="المعلمون">${choices(d).map(c => `<option value="${c.id}">${esc((d.names || {})[c.id] || tName(c.id))}${c.tag ? ' — ' + c.tag : ''}</option>`).join('')}</optgroup>`
-    + (d.kind !== 'swap' ? `<optgroup label="🛡 الإدارة تؤمّن">${emgNames().filter(n => n !== d.emg).map(n => `<option value="E:${esc(n)}">${esc(n)}</option>`).join('')}</optgroup>` : '');
+    + (d.kind !== 'swap' ? `<optgroup label="🛡 الإدارة تؤمّن">${emgNames().filter(n => n !== d.emg && !busyEmg(d, n)).map(n => `<option value="E:${esc(n)}">${esc(n)}</option>`).join('')}</optgroup>` : '');
   async function adminEmg(id, name) {
     await S.tx('assign/' + id, c => {
       if (!c) return null;
