@@ -62,12 +62,15 @@
     return Object.fromEntries(ids.map(id => [id, tName(id)]));
   };
 
+  // آخر إجراء على التكليف كان إسناد يدوي من الإدارة («إسناد إلى…»): الإرسال من الجدول ما يغيّره أبد
+  const adminLocked = c => { if (!c || c.status === 'cancelled') return false; const l = (c.log || []).filter(x => x.act !== 'accepted' && x.act !== 'undo' && x.act !== 'returned'); return !!l.length && l[l.length - 1].act === 'admin'; };
   const lastAct = (c, tid) => { const l = [...(c.log || [])].reverse().find(x => x.tid === tid && ['accepted', 'returned', 'undo', 'rejected', 'withdrew'].includes(x.act)); return l && (l.act === 'accepted' || l.act === 'returned') ? 'ok' : ''; };
   function merged(cur, w) {
     const base = { ...w.info, backups: w.backups, sups: w.sups };
     const statusFor = to => to ? 'pending' : (w.emg ? 'emergency' : 'none');
     if (!cur) return { ...base, to: w.to, toName: w.to ? tName(w.to) : '', emg: w.emg, status: statusFor(w.to), auto: false, first: w.to, refused: [], released: [], log: [], names: namesOf(w), dev: DEV, createdAt: now(), updatedAt: now() };
     const n = { ...cur, ...base, names: { ...(cur.names || {}), ...namesOf(w) }, dev: DEV };
+    if (adminLocked(cur)) return null;
     if (cur.status === 'cancelled' || cur.to !== w.to || (!w.to && cur.emg !== w.emg)) {
       if (cur.to && cur.to !== w.to && cur.status !== 'cancelled') n.log = [...(cur.log || []), { tid: cur.to, name: cur.toName, act: 'reassigned', at: now() }];
       Object.assign(n, { to: w.to, toName: w.to ? tName(w.to) : '', emg: w.emg, status: statusFor(w.to), auto: false });
@@ -98,7 +101,7 @@
       const fresh = (cur, id) => !cur || !seen.has(id) || seen.get(id) === sigP(cur);
       for (const w of want) await S.tx('assign/' + w.id, cur => { if (!fresh(cur, w.id)) { skipped++; return null; } return merged(cur, w); });
       NUDGE = false;
-      const gone = docs.filter(d => d.date === iso && !ids.has(d.id) && d.status !== 'cancelled');
+      const gone = docs.filter(d => d.date === iso && !ids.has(d.id) && d.status !== 'cancelled' && !adminLocked(d));
       const foreign = gone.filter(d => d.dev && d.dev !== DEV);
       let okForeign = false;
       if (foreign.length && manual) okForeign = await A.ask(`تنبيه: فيه ${foreign.length} تكليف لهذا اليوم انرسل من جهاز ثاني، ومو موجود في سجل هذا الجهاز:\n${foreign.slice(0, 8).map(d => '• ' + (d.slotName || '') + ' ' + (d.c || '') + ' — ' + (d.toName || d.absentName || '')).join('\n')}\n\nتبي تلغيها؟ (لو مو متأكد اختر «لا» وراجع الجهاز الثاني)`, 'نعم، ألغها');
@@ -132,10 +135,11 @@
     for (const w of want) {
       const cur = docs.find(d => d.id === w.id);
       const live = cur && cur.status !== 'cancelled';
+      if (adminLocked(cur)) continue;
       if (!live) { if (w.to || w.emg) out.push(`➕ ${where(w)} ← ${who(w)}${w.info.kind === 'swap' ? ' (تبديل)' : ''} — بدل ${w.info.absentName}`); continue; }
       if (cur.to !== w.to || (!w.to && cur.emg !== w.emg) || (w.info.kind === 'swap' && String(cur.s2 || '') !== String(w.info.s2 || ''))) out.push(`🔄 ${where(w)}: ${cur.toName || cur.emg || 'بدون'} ← ${who(w)}`);
     }
-    for (const d of docs) if (d.date === iso && !ids.has(d.id) && d.status !== 'cancelled' && (!d.dev || d.dev === DEV)) out.push(`✖ إلغاء ${d.kind === 'duty' ? d.slotName : 'الحصة ' + d.slotName}${d.c ? ' (' + d.c + ')' : ''} عن ${d.toName || d.emg || '—'} (${d.absentName || ''})`);
+    for (const d of docs) if (d.date === iso && !ids.has(d.id) && d.status !== 'cancelled' && !adminLocked(d) && (!d.dev || d.dev === DEV)) out.push(`✖ إلغاء ${d.kind === 'duty' ? d.slotName : 'الحصة ' + d.slotName}${d.c ? ' (' + d.c + ')' : ''} عن ${d.toName || d.emg || '—'} (${d.absentName || ''})`);
     return out;
   }
   function refreshBar() {
