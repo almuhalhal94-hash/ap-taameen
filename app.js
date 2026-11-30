@@ -1357,7 +1357,9 @@
       if (cov.length) parts.push(`*📌 تأمين الحصص*`, ...cov, '');
       if (brk.length) parts.push(`*☕ مراقبة الفسحة*`, ...brk, '');
       if (sw.length) parts.push(`*⇄ تبديل الحصص*`, ...sw, '');
-      parts.push(L, `📲 فضلًا افتح التطبيق واضغط *«استلمت التكليف»*`, `https://ap-taameen.web.app/app/`, '', `شاكرين تعاونكم 🌷`);
+      // اليوم المقفول ما انرسل للتطبيق، فما نطلب منهم يضغطون «استلمت»
+      if (LOCK[date] && !(db.settings.sentDays || {})[date]) parts.push(L, `شاكرين تعاونكم 🌷`);
+      else parts.push(L, `📲 فضلًا افتح التطبيق واضغط *«استلمت التكليف»*`, `https://ap-taameen.web.app/app/`, '', `شاكرين تعاونكم 🌷`);
       return parts.join('\n');
     },
     dayHeavyAssigned() {

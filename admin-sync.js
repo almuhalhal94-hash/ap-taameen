@@ -730,7 +730,7 @@ footer{text-align:center;font-size:.8rem;color:#7a6650;padding:18px;line-height:
     if (!t) return A.toast('ما فيه تأمين أو تبديل في هذا اليوم');
     try { await navigator.clipboard.writeText(t); A.toast('انسخ ✓ — الصقه في قروب المعلمين'); }
     catch (e) { prompt('انسخ الملخص:', t); }
-    if (!sentDays()[A.date]) A.toast('تنبيه: هذا اليوم ما انرسل للتطبيق للحين — اضغط «إرسال للمعلمين» عشان يقدرون يستلمون');
+    if (!sentDays()[A.date] && !(A.locked && A.locked(A.date))) A.toast('تنبيه: هذا اليوم ما انرسل للتطبيق للحين — اضغط «إرسال للمعلمين» عشان يقدرون يستلمون');
   };
   $('#btnGroup').addEventListener('click', copyGroup);
   document.querySelectorAll('[data-group]').forEach(b => b.addEventListener('click', copyGroup));
