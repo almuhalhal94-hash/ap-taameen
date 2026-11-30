@@ -88,6 +88,7 @@
   let busy = false, again = false, NUDGE = false;
   const sentDays = () => (A.settings.sentDays = A.settings.sentDays || {});
   async function publish(manual, nudge = true) {
+    if (A.locked && A.locked(A.date)) { if (manual) A.toast('🔒 تأمين هذا اليوم مقفول ومعتمد — الإرسال موقوف من هذا الجهاز'); return; }
     if (busy) { again = true; return; }
     busy = true;
     try {
@@ -128,7 +129,7 @@
   // «عندك تغييرات ما انرسلت — تبي ترسلها للمعلمين؟» وما يوصل المعلمين شي إلا بعد ما يضغط «إرسال».
   let tmr, dayReady = '', barHidden = '';
   function pendingChanges() {
-    if (dayReady !== A.date || busy) return null;
+    if (dayReady !== A.date || busy || (A.locked && A.locked(A.date))) return null;
     const iso = A.date, want = desired(), ids = new Set(want.map(w => w.id)), out = [];
     const where = w => `${w.info.kind === 'duty' ? w.info.slotName : 'الحصة ' + w.info.slotName}${w.info.c ? ' (' + w.info.c + ')' : ''}`;
     const who = w => w.to ? tName(w.to) : w.emg ? 'الإدارة: ' + w.emg : 'بدون مؤمّن';

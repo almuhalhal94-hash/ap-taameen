@@ -190,11 +190,29 @@
   // آخر حفظ يكسب، والتعديل يوصل باقي الأجهزة المفتوحة خلال ثواني. نسخة في المتصفح احتياط.
   const DEVID = (() => { try { let d = localStorage.getItem('apt-dev'); if (!d) { d = 'd' + Math.random().toString(36).slice(2, 10); localStorage.setItem('apt-dev', d); } return d; } catch (e) { return 'd-anon'; } })();
   const CNS = (new URLSearchParams(location.search).get('cloudns') || '').replace(/[^a-zA-Z0-9]/g, '');  // للاختبار فقط
+  const FB_LOCK = `people/_adm${CNS}_lock`;  // قفل يوم (طلب أ. طلال 30 نوفمبر): ما ينرسل ولا ينحفظ تعديل لهذا اليوم من أي جهاز
+  let LOCK = {};
+  function renderLock() {
+    let el = document.getElementById('lockBanner');
+    const why = LOCK[date];
+    if (!why) { if (el) el.hidden = true; return; }
+    if (!el) { el = document.createElement('div'); el.id = 'lockBanner'; el.setAttribute('style', 'background:#7a0a16;color:#fff;padding:12px 16px;font-weight:700;line-height:1.7;text-align:center;direction:rtl;position:sticky;top:0;z-index:999'); const h = document.querySelector('header.hero'); (h && h.parentNode ? h.parentNode.insertBefore(el, h.nextSibling) : document.body.prepend(el)); }
+    el.innerHTML = '🔒 تأمين هذا اليوم مقفول ومعتمد — لا ترسل ولا تعدّل من هذا الجهاز.<br><span style="font-weight:500">' + esc(typeof why === 'string' ? why : '') + '</span>';
+    el.hidden = false;
+  }
+  document.addEventListener('apt:day', renderLock);
   const FB_DAY = iso => `people/_adm${CNS}_d_${iso}`, FB_IDX = `people/_adm${CNS}_idx`, FB_CFG = `people/_adm${CNS}_cfg`, MIG = 'apt-cloud-mig' + CNS;
   const knownRev = {};
   let cfgRev = 0, fbS = null;
   function fbCloud(S) {
     const writeDay = async iso => {
+      if (LOCK[iso]) {
+        // اليوم مقفول: نرجّع نسخة السحابة ونتجاهل التعديل
+        const d = await S.get(FB_DAY(iso));
+        if (d) { knownRev[iso] = d.rev || 0; const v = d.json === 'null' ? null : JSON.parse(d.json); if (v) db.history[iso] = v; else delete db.history[iso]; persist(); if (iso === date) loadDate(date); }
+        toast('🔒 تأمين هذا اليوم مقفول — التعديل ما ينحفظ');
+        return;
+      }
       const json = db.history[iso] ? JSON.stringify(db.history[iso]) : 'null';
       let rev = 0;
       await S.tx(FB_DAY(iso), cur => { rev = ((cur && cur.rev) || 0) + 1; return { json, rev, by: DEVID, at: Date.now() }; });
@@ -225,6 +243,8 @@
     try { S = await window.Sync.ready; } catch (e) { setStorageNote(); return; }
     if (S.mode !== 'firebase' && !CNS) { setStorageNote(); return; }
     fbS = S;
+    try { const lk = await S.get(FB_LOCK); LOCK = (lk && lk.days) || {}; } catch (e) { }
+    S.watchDoc(FB_LOCK, v => { LOCK = (v && v.days) || {}; renderLock(); document.dispatchEvent(new CustomEvent('apt:day', { detail: 'load' })); });
     try {
       const migrated = localStorage.getItem(MIG) === '1';
       const [idx, cfgDoc] = await Promise.all([S.get(FB_IDX), S.get(FB_CFG)]);
@@ -1255,6 +1275,7 @@
   window.APT = {
     T, byId, nm, isE, DAYS, slotPlain, supOf, supAllows, supLabel, BREAK_GRADES, weekdayName, fmtG, fmtH, isoOf, toast, ask, esc,
     get date() { return date; },
+    locked(iso) { return !!LOCK[iso || date]; },
     get state() { return state; },
     get settings() { return db.settings; },
     refreshSum() { if (D() !== -1) renderSummary(); },
