@@ -77,7 +77,7 @@
     <div class="sheet-btns"><button class="b-ghost" data-x="out">تسجيل الخروج</button><button class="b-ok" data-x="close">رجوع</button></div>`, { out: () => { store.del('apt-key'); location.reload(); } }));
 
   // ---------- التنقل ----------
-  let cur = '', mine = [], refusedByMe = [], released = [], supL = [], exps = [], msgs = [], reqs = [];
+  let cur = '', mine = [], swapsOut = [], refusedByMe = [], released = [], supL = [], exps = [], msgs = [], reqs = [];
   function show(v) {
     showView(v); cur = v;
     document.querySelectorAll('#bar button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
@@ -176,7 +176,15 @@
   // ---------- العمليات على التكليف ----------
   const tx = (id, fn) => S.tx('assign/' + id, fn).catch(() => null);
   const logOf = (c, act, extra) => [...(c.log || []), { tid: ME, name: me.name, act, at: now(), ...extra }];
-  const accept = id => tx(id, c => c && c.to === ME && c.status === 'pending' ? { ...c, status: 'accepted', log: logOf(c, 'accepted'), updatedAt: now() } : null);
+  // تبديل تغيّر شريكه (رفض الأول وانتقل لزميل ثاني) واستلمه الزميل الجديد: نبلّغ صاحب الطلب برسالة (توصله إشعار من الحارس)
+  const swapChanged = c => c && c.kind === 'swap' && c.status === 'accepted' && c.to === ME && c.absent && c.absent !== ME && ((c.first && c.first !== ME) || (c.refused || []).length);
+  const notifySwapOwner = c => {
+    if (!swapChanged(c)) return;
+    const per = n => String(n || '').replace(/^الحصة\s*/, '');
+    const text = `⇄ تغيّر تبديلك ${c.date === TODAY ? 'اليوم' : (c.day || c.date)}: حصتك ${per(c.slotName)}${c.c ? ' (' + c.c + ')' : ''} يدخلها ${me.name}، وتدخل أنت حصته ${per(c.s2Name) || c.s2}${c.s2Time ? ' (' + c.s2Time + ')' : ''}${c.c ? ' — صف ' + c.c : ''}.`;
+    S.set('msgs/sw_' + c.id + '_' + ME + '_' + (c.s2 || ''), { tid: c.absent, name: c.absentName || '', from: 'admin', auto: 'swap', text, at: now(), readA: true, readT: false }).catch(() => { });
+  };
+  const accept = id => tx(id, c => c && c.to === ME && c.status === 'pending' ? { ...c, status: 'accepted', log: logOf(c, 'accepted'), updatedAt: now() } : null).then(v => { notifySwapOwner(v); return v; });
   const undoAccept = id => tx(id, c => c && c.to === ME && c.status === 'accepted' ? { ...c, status: 'pending', log: logOf(c, 'undo'), updatedAt: now() } : null);
   // تكليفات اليوم كلها (مرة وحدة) عشان البديل التلقائي ما يتجاوز حد التكليفين باليوم ولا يتعارض بنفس الحصة
   const dayOnce = iso => new Promise(res => { let un = null, done = false; const t = setTimeout(() => { done = true; res(null); }, 6000); un = S.watch('assign', ['date', '==', iso], list => { if (done) return; done = true; clearTimeout(t); setTimeout(() => un && un(), 0); res(list); }); });
@@ -213,7 +221,7 @@
       const n = { ...c, refused: c.refused.filter(x => x !== ME), to: ME, toName: me.name, status: act === 'undo' ? 'pending' : 'accepted', auto: false, log: logOf(c, act), updatedAt: now() };
       if (c.kind === 'swap' && mineLog.mine) Object.assign(n, mineLog.mine);
       return n;
-    });
+    }).then(v => { notifySwapOwner(v); return v; });
   }
 
   // ---------- تكليفاتي ----------
@@ -224,6 +232,8 @@
       mine.filter(d => d.status === 'pending').forEach(d => alertNew('a:' + d.id + ':' + (d.log || []).length, `📋 تكليف جديد: ${KIND[d.kind]} — ${dayLabel(d)}`, d.kind === 'duty' ? `${d.slotName} (${d.time}) — ${d.label.replace('مراقبة — ', '')}` : `الحصة ${d.slotName} (${d.time})${d.c ? ' — صف ' + d.c : ''} — بدل ${d.absentName}. افتح التطبيق للاستلام.`));
       renderTasks();
     });
+    // تبديلاتي أنا (صاحب الطلب): نعرض الشريك والحصة الحالية بدل نص الموافقة القديم
+    S.watch('assign', ['absent', '==', ME], list => { swapsOut = list.filter(d => d.kind === 'swap' && d.date >= TODAY); renderReqs(); });
     S.watch('assign', ['released', 'array-contains', ME], list => {
       released = list.filter(d => d.date >= TODAY && d.status !== 'cancelled').sort(sortD);
       released.filter(d => d.to !== ME).forEach(d => alertNew('r:' + d.id + ':' + d.to, '✓ أعفتك الإدارة من تكليف', `${KIND[d.kind]} — الحصة ${d.slotName} ${dayLabel(d)}. ما تحتاج تحضرها، شكرًا لك.`));
@@ -478,7 +488,12 @@
     const ST = { pending: ['wait', 'بانتظار رد الإدارة'], approved: ['ok', 'تمت الموافقة ✓'], declined: ['bad', 'ما اعتُمد'] };
     $('#reqList').innerHTML = reqs.filter(q => q.date >= TODAY).map(q => {
       const st = ST[q.status] || ST.pending;
-      const res = q.status === 'approved' && (q.result || []).length ? `<div class="s rq-res">${q.result.map(x => `<span class="${x.ok ? '' : 'rq-warn'}">${x.ok ? (q.type === 'absreq' ? '✓' : '⇄') : '⚠'} ${esc(x.txt)}</span>`).join('<br>')}</div>` : '';
+      const live = q.type === 'req' && q.status === 'approved' ? swapsOut.filter(d => d.date === q.date && (q.slots || []).includes(d.slot)) : [];
+      const per = n => String(n || '').replace(/^الحصة\s*/, '');
+      const lines = live.length ? [...(q.result || []).filter(x => !live.some(d => (x.txt || '').includes(per(d.slotName)))), ...live.sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot)).map(d => d.to && (d.status === 'accepted' || d.status === 'pending')
+        ? { ok: true, txt: `حصتك ${per(d.slotName)}${d.c ? ' (' + d.c + ')' : ''} يدخلها ${d.toName}، وتدخل أنت حصته ${per(d.s2Name) || d.s2}${d.s2Time ? ' (' + d.s2Time + ')' : ''}${d.status === 'pending' ? ' — بانتظار استلامه' : ''}` }
+        : { ok: false, txt: `حصتك ${per(d.slotName)}: التبديل ما تم — راجع الإدارة` })] : (q.result || []);
+      const res = q.status === 'approved' && lines.length ? `<div class="s rq-res">${lines.map(x => `<span class="${x.ok ? '' : 'rq-warn'}">${x.ok ? (q.type === 'absreq' ? '✓' : '⇄') : '⚠'} ${esc(x.txt)}</span>`).join('<br>')}</div>` : '';
       return `<div class="item rq rq-${st[0]}"><span class="dot ${st[0] === 'bad' ? 'bad' : ''}"></span><div class="grow"><div class="t">${q.type === 'absreq' ? 'طلب تأمين حصص (غياب بعذر رسمي)' : 'طلب تبديل'} — ${esc(reqDay(q))}</div>
         <div class="s">الحصص: ${q.full ? 'اليوم كامل' : q.slots.map(k => perName(k) + (q.cls && q.cls[k] ? ` (${code(q.cls[k])})` : '') + (q.want && q.want[k] ? ` ← بدالها ${perName(q.want[k])}` : '')).join('، ')} · ${q.type === 'absreq' ? 'العذر: ' + esc(q.kindTxt || '') + (q.reason ? ' — ' + esc(q.reason) : '') : 'السبب: ' + esc(q.reason)}</div>${res}${q.adminNote ? `<div class="s rq-note">الإدارة: ${esc(q.adminNote)}</div>` : ''}</div>
         <div class="side"><span class="tag ${st[0] === 'ok' ? 'ok' : ''}">${st[1]}</span>${q.status === 'pending' ? `<button class="mini" data-rq-cancel="${q.id}">إلغاء الطلب</button>` : ''}</div></div>`;
