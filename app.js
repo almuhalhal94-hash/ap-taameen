@@ -519,6 +519,8 @@
   }
 
   const PE = () => new Set(T.filter(t => t.dept === 'التربية الرياضية').map(t => t.id));
+  const SUBJ_FIRST = new Set(['الرياضيات']); // الأقسام اللي معلمها يأمّن عن زميله أول
+  const NO_CLASS = { t3: ['ع2'] };            // معلم ما يأمّن في صفوف معيّنة
   const HEAVY = 19, DAY_HEAVY = 4; // 4 حصص فأكثر في نفس اليوم = للضرورة مع تنبيه للمدير المساعد
   function candidates(row, rows, hist, ctx) {
     const s = row.slot, iv = ivOf(s, row.c);
@@ -545,6 +547,8 @@
     if (!isB) for (let i = list.length - 1; i >= 0; i--) { const id = list[i].id; if (dayCells(ctx, id).filter(x => !NON_TEACHING.has(x.cell.t)).length + (tdy[id] || 0) >= DAY_HEAVY) list.splice(i, 1); }
     // غياب معلم رياضة: يغطيه معلمو الرياضة بس (تلقائي) — وغير الرياضة ما يدخل عنهم
     if (peRow) for (let i = list.length - 1; i >= 0; i--) if (!PE().has(list[i].id)) list.splice(i, 1);
+    // قاعدة أ. طلال (29 نوفمبر): ما يأمّن في ثاني إعدادي أبد
+    for (let i = list.length - 1; i >= 0; i--) if (NO_CLASS[list[i].id] && NO_CLASS[list[i].id].some(g => (row.c || '').includes(g))) list.splice(i, 1);
     const minHist = list.length ? Math.min(...list.map(t => hist.cnt[t.id] || 0)) : 0;
     return list.map(t => {
       const h = hist.cnt[t.id] || 0, n = tc[t.id] || 0, same = t.dept === absT.dept;
@@ -564,7 +568,9 @@
       const over = n >= db.settings.maxPerDay || nAll >= db.settings.maxPerDay;
       const deptTier = db.settings.deptFirst && same && h - minHist <= 2 ? 0 : 1;
       const consec = db.settings.avoidConsec && run >= 4 ? 1 : 0;
-      return { t, h, n, nAll, same, load, run, over, man, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, coord && !same ? 1 : 0, nAll, inSwap.has(t.id) ? 1 : 0, consec, deptTier, h, load, t.total] };
+      // غياب معلم رياضيات: زميله في القسم يتقدّم (قرار أ. طلال 2 ديسمبر)
+      const subj = same && SUBJ_FIRST.has(t.dept);
+      return { t, h, n, nAll, same, subj, load, run, over, man, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, subj ? 0 : 1, coord ? 1 : 0, coord && !same ? 1 : 0, nAll, inSwap.has(t.id) ? 1 : 0, consec, deptTier, h, load, t.total] };
     }).sort((a, b) => sortKey(a.key, b.key) || a.t.name.localeCompare(b.t.name, 'ar'));
   }
 
