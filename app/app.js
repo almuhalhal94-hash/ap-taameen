@@ -3,7 +3,7 @@
   'use strict';
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const ORDER = ['1', '2', 'B1', '3', 'B2', '4', '5', '6', '7'];
+  const ORDER = ['1', '2', '3', 'B1', '4', 'B2', '5', '6', '7'];
   const KIND = { cover: 'تأمين حصة', duty: 'مراقبة فسحة', swap: 'تبديل حصة' };
   let focusId = ''; // التكليف اللي اختاره المعلم يطلع فوق
   const pad = n => String(n).padStart(2, '0');

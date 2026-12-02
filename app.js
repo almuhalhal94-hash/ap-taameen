@@ -3,28 +3,30 @@
 
   const DAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'];
   // فسحتين: الأولى للسادس وأول إعدادي، والثانية لثاني وثالث إعدادي
-  const SLOT_ORDER = ['1', '2', 'B1', '3', 'B2', '4', '5', '6', '7'];
+  const SLOT_ORDER = ['1', '2', '3', 'B1', '4', 'B2', '5', '6', '7'];
   const BREAKS = new Set(['B', 'B1', 'B2']);
   const TEACH_SLOTS = SLOT_ORDER.filter(s => !BREAKS.has(s));
   const SLOT_NAME = { '1': 'الأولى', '2': 'الثانية', '3': 'الثالثة', 'B': 'الفسحة', 'B1': 'الفسحة الأولى', 'B2': 'الفسحة الثانية', '4': 'الرابعة', '5': 'الخامسة', '6': 'السادسة', '7': 'السابعة' };
-  // التوقيت بالدقائق: الحصة الثالثة تختلف حسب المرحلة
-  // ثاني وثالث إعدادي: 8:55–9:40 ثم الفسحة الثانية 9:40–10:10
-  // السادس وأول إعدادي: الفسحة الأولى 8:55–9:25 ثم الحصة 9:25–10:10
-  const TIMES = { '1': [445, 490], '2': [490, 535], 'B1': [535, 565], 'B2': [580, 610], 'B': [535, 610], '4': [610, 655], '5': [655, 700], '6': [700, 745], '7': [745, 790] };
-  const EARLY3 = new Set(['ع2', 'ع3']);
+  // التوقيت بالدقائق (من 2 ديسمبر 2026 — طلب أ. طلال): الرابعة والخامسة تختلف حسب المرحلة
+  // السادس وأول إعدادي: الثالثة 8:55–9:40 ثم الفسحة الأولى 9:40–10:10 ثم الرابعة 10:10–10:55 والخامسة 10:55–11:40
+  // ثاني وثالث إعدادي: الرابعة 9:40–10:25 ثم الفسحة الثانية 10:30–11:00 ثم الخامسة 11:00–11:40
+  const TIMES = { '1': [445, 490], '2': [490, 535], '3': [535, 580], 'B1': [580, 610], 'B2': [630, 660], 'B': [580, 660], '4': [580, 655], '5': [655, 700], '6': [700, 745], '7': [745, 790] };
+  const BREAK1_GRADES = new Set(['ب6', 'ع1']);   // اللي فسحتهم الأولى
+  const LATE_IV = { '4': { b1: [610, 655], b2: [580, 625] }, '5': { b1: [655, 700], b2: [660, 700] } };
   const ivOf = (s, code) => {
-    if (s !== '3') return TIMES[s] || [0, 0];
+    if (!LATE_IV[s]) return TIMES[s] || [0, 0];
     const gs = (code || '').split(' / ').filter(Boolean).map(c => c.slice(1));
-    if (!gs.length) return [535, 610];
-    const early = gs.some(g => EARLY3.has(g)), late = gs.some(g => !EARLY3.has(g));
-    return early && late ? [535, 610] : early ? [535, 580] : [565, 610];
+    if (!gs.length) return TIMES[s];
+    const a = gs.some(g => BREAK1_GRADES.has(g)), b = gs.some(g => !BREAK1_GRADES.has(g));
+    const x = LATE_IV[s];
+    return a && b ? [Math.min(x.b1[0], x.b2[0]), Math.max(x.b1[1], x.b2[1])] : a ? x.b1 : x.b2;
   };
-  const startOf = (s, latest) => s === '3' ? (latest ? 565 : 535) : (TIMES[s] || [0])[0];
+  const startOf = (s, latest) => LATE_IV[s] ? (latest ? Math.max(LATE_IV[s].b1[0], LATE_IV[s].b2[0]) : Math.min(LATE_IV[s].b1[0], LATE_IV[s].b2[0])) : (TIMES[s] || [0])[0];
   const overlap = (a, b) => a[0] < b[1] && b[0] < a[1];
   const hm = m => `${Math.floor(m / 60) > 12 ? Math.floor(m / 60) - 12 : Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
-  // اسم الحصة مع وقتها لما يكون مختلف (الثالثة والفسحتين)
+  // اسم الحصة مع وقتها لما يكون مختلف (الرابعة والخامسة والفسحتين)
   const slotLabel = (s, code) => {
-    if (s !== '3' && s !== 'B1' && s !== 'B2') return SLOT_NAME[s] || s;
+    if (s !== '4' && s !== '5' && s !== 'B1' && s !== 'B2') return SLOT_NAME[s] || s;
     const iv = ivOf(s, code);
     return `${SLOT_NAME[s]} <small class="tm"><bdi dir="ltr">${hm(iv[0])}–${hm(iv[1])}</bdi></small>`;
   };

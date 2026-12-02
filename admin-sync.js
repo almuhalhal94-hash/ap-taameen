@@ -8,7 +8,7 @@
   const S = await window.Sync.ready;
   const DEMO = S.mode === 'demo';
   let pstat = [], csRange = 'week', docs = [], exps = [], msgs = [], allDocs = [], alerts = [], alertsReady = false, reqs = [], reqsReady = false;
-  const ORDER = ['1', '2', 'B1', '3', 'B2', '4', '5', '6', '7'];
+  const ORDER = ['1', '2', '3', 'B1', '4', 'B2', '5', '6', '7'];
   // ساعة الجهاز: نصحّحها من وقت الخادم (جهاز الإدارة كان مقدّم 12 ساعة وخرّب الأوقات)
   let SKEW = 0;
   const now = () => Date.now() + SKEW;
