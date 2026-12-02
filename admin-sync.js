@@ -303,7 +303,7 @@
     const out = [], seen = new Set([d.to]);
     (d.refused || []).forEach(id => { if (!seen.has(id)) { seen.add(id); out.push({ id, tag: id === firstOf(d) ? 'المكلّف الأول — اعتذر' : 'اعتذر' }); } });
     if (d.kind === 'swap') { const x = swOf(d); if (x) A.swapRanked(x[0], x[1]).forEach((o, k) => { if (!seen.has(o.b)) { seen.add(o.b); out.push({ id: o.b, tag: k < 4 ? RANKW[k] : '', s2: o }); } }); }
-    else { const r = rowOf(d); if (r) A.ranked(r).forEach((id, k) => { if (!seen.has(id)) { seen.add(id); out.push({ id, tag: k < 4 ? RANKW[k] : '' }); } }); }
+    else { const r = rowOf(d); if (r) { A.ranked(r).forEach((id, k) => { if (!seen.has(id)) { seen.add(id); out.push({ id, tag: k < 4 ? RANKW[k] : '' }); } }); if (A.rankedCap) A.rankedCap(r).forEach(([id, n]) => { if (!seen.has(id)) { seen.add(id); out.push({ id, tag: `يدوي — أمّن ${n} هذا الأسبوع` }); } }); } }
     return out;
   }
   const RANKW = ['الأول', 'الثاني', 'الثالث', 'الرابع'];

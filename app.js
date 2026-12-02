@@ -412,7 +412,7 @@
 
   // ---------------- العدّ من السجل ----------------
   // معلمو التربية الإسلامية: 3 حصص تأمين بالأسبوع كحد أقصى
-  const ISL_DEPT = 'التربية الإسلامية', ISL_WEEK_SOFT = 2, SUP_WEEK_CAP = 1; // الإسلامية: فوق حصتين بالأسبوع للضرورة · المشرف: حصة وحدة بالأسبوع
+  const ISL_DEPT = 'التربية الإسلامية', ISL_WEEK_SOFT = 2, SUP_WEEK_CAP = 1, WEEK_CAP = 2; // WEEK_CAP: قرار أ. طلال 2 ديسمبر — تأمينين بالأسبوع للكل، وفوقها يدوي من المدير المساعد بس // الإسلامية: فوق حصتين بالأسبوع للضرورة · المشرف: حصة وحدة بالأسبوع
   function weekCovers(iso) {
     const d = parseISO(iso), sun = new Date(d); sun.setDate(d.getDate() - d.getDay());
     const days = [0, 1, 2, 3, 4].map(i => { const x = new Date(sun); x.setDate(sun.getDate() + i); return isoOf(x); }).filter(x => x !== iso);
@@ -551,7 +551,8 @@
       const load = dayCells(ctx, t.id).filter(x => !NON_TEACHING.has(x.cell.t)).length;
       const run = runAfter(ctx, t.id, s, extra[t.id] || []);
       const nAll = all[t.id] || 0;
-      const man = manS.has(t.id) && !peRow, co = coS.has(t.id), heavy = (t.total || 0) >= HEAVY, dh = load + nAll >= DAY_HEAVY, isl = !isB && t.dept === ISL_DEPT && wkN(t.id) >= ISL_WEEK_SOFT, coord = co || heavy || dh || isl;
+      const capW = !isB && wkN(t.id) >= WEEK_CAP;
+      const man = (manS.has(t.id) && !peRow) || capW, co = coS.has(t.id), heavy = (t.total || 0) >= HEAVY, dh = load + nAll >= DAY_HEAVY, isl = !isB && t.dept === ISL_DEPT && wkN(t.id) >= ISL_WEEK_SOFT, coord = co || heavy || dh || isl;
       if (isB) {
         // بديل المراقبة: ما يكون عنده حصة قبل الفسحة أو بعدها مباشرة، ثم معلمو المراقبة، والأخف نصابًا، وواحدة باليوم
         const i = SLOT_ORDER.indexOf(s), nb = [SLOT_ORDER[i - 1], SLOT_ORDER[i + 1]].filter(Boolean);
@@ -559,12 +560,12 @@
         const adjS = nb.filter(x => ex.includes(x) || (ctx.cell(t.id, x) && !NON_TEACHING.has(ctx.cell(t.id, x).t)));
         const adj = adjS.length;
         const over = n >= 1 || nAll >= db.settings.maxPerDay, duty = DUTY_T.has(t.id), consec = db.settings.avoidConsec && run >= 4 ? 1 : 0;
-        return { t, h, n, nAll, same, load, run, over, duty, adj, adjS, man, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, adj, consec, duty ? 0 : 1, load, t.teaching, hist.duty[t.id] || 0, h] };
+        return { t, h, n, nAll, same, load, run, over, duty, adj, adjS, man, capW, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, adj, consec, duty ? 0 : 1, load, t.teaching, hist.duty[t.id] || 0, h] };
       }
       const over = n >= db.settings.maxPerDay || nAll >= db.settings.maxPerDay;
       const deptTier = db.settings.deptFirst && same && h - minHist <= 2 ? 0 : 1;
       const consec = db.settings.avoidConsec && run >= 4 ? 1 : 0;
-      return { t, h, n, nAll, same, load, run, over, man, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, coord && !same ? 1 : 0, nAll, inSwap.has(t.id) ? 1 : 0, consec, deptTier, h, load, t.total] };
+      return { t, h, n, nAll, same, load, run, over, man, capW, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, coord && !same ? 1 : 0, nAll, inSwap.has(t.id) ? 1 : 0, consec, deptTier, h, load, t.total] };
     }).sort((a, b) => sortKey(a.key, b.key) || a.t.name.localeCompare(b.t.name, 'ar'));
   }
 
@@ -693,7 +694,7 @@
   }
   // ملاحظة المرشّح بكلام بسيط
   const candNote = (c, r) => [c.same ? 'نفس القسم' : c.t.dept, c.h ? `أمّن سابقًا ${arNum(c.h)} ${c.h > 2 ? 'مرات' : 'مرة'}` : 'ما أمّن سابقًا', `نصابه اليوم ${arNum(c.load)} ${c.load > 2 && c.load < 11 ? 'حصص' : 'حصة'}`, c.swp ? 'عنده تبديل اليوم' : ''].filter(Boolean).join('، ');
-  const candWarn = (c, r, all) => [all && c.man ? 'معلم رياضة — اختيار يدوي من الإدارة' : '', c.co ? 'منسق القسم — للضرورة فقط' : '', c.dh ? `عنده ${arNum(c.load + c.nAll)} حصص اليوم — للضرورة` : '', c.isl ? `أمّن ${arNum(c.wkn)} حصص هذا الأسبوع — للضرورة` : '', c.heavy && !c.co && !c.dh ? `نصابه ${arNum(c.t.total)} حصة — للضرورة فقط` : '', c.coord && !c.same && !BREAKS.has(r.slot) ? 'من خارج قسمه' : '', c.over ? `${c.nAll ? 'تأمين ثانٍ اليوم' : 'مراقبة ثانية'} — للضرورة فقط` : '', c.adj ? `عنده حصة ${c.adjS.map(x => slotIdx(x) < slotIdx(r.slot) ? 'قبل' : 'بعد').join(' و')} الفسحة` : '', all && c.run >= 4 ? `${arNum(c.run)} حصص متتالية` : ''].filter(Boolean);
+  const candWarn = (c, r, all) => [c.capW ? `أمّن ${arNum(c.wkn)} حصص هذا الأسبوع — اختيار يدوي من المدير المساعد` : all && c.man ? 'معلم رياضة — اختيار يدوي من الإدارة' : '', c.co ? 'منسق القسم — للضرورة فقط' : '', c.dh ? `عنده ${arNum(c.load + c.nAll)} حصص اليوم — للضرورة` : '', c.isl ? `أمّن ${arNum(c.wkn)} حصص هذا الأسبوع — للضرورة` : '', c.heavy && !c.co && !c.dh ? `نصابه ${arNum(c.t.total)} حصة — للضرورة فقط` : '', c.coord && !c.same && !BREAKS.has(r.slot) ? 'من خارج قسمه' : '', c.over ? `${c.nAll ? 'تأمين ثانٍ اليوم' : 'مراقبة ثانية'} — للضرورة فقط` : '', c.adj ? `عنده حصة ${c.adjS.map(x => slotIdx(x) < slotIdx(r.slot) ? 'قبل' : 'بعد').join(' و')} الفسحة` : '', all && c.run >= 4 ? `${arNum(c.run)} حصص متتالية` : ''].filter(Boolean);
   function rowInfo(r, i, hist, ctx) {
     const cands = candidates(r, state.rows, hist, ctx);
     const cur = cands.find(c => c.t.id === r.sub);
@@ -773,7 +774,7 @@
     if (isE(r.sub) && !emg.includes(r.sub)) emg.unshift(r.sub);
     $('#pkList').innerHTML = (shown.map(item).join('') || '<p class="muted">ما فيه معلم متاح في هذي الحصة.</p>')
       + (list.length > 5 && !pickAll ? `<button class="pk-more" data-pkall>عرض الباقين (${arNum(list.length - 5)})</button>` : '')
-      + (manL.length ? `<h4>معلمو الرياضة — اختيار يدوي فقط</h4>${manL.map((c, k) => item(c, list.length + k)).join('')}` : '')
+      + (manL.length ? `<h4>اختيار يدوي فقط (الرياضة، ومن كمّل تأمينين هذا الأسبوع)</h4>${manL.map((c, k) => item(c, list.length + k)).join('')}` : '')
       + (emg.length ? `<h4>أو الإدارة تؤمّن</h4><div class="pk-emg">${emg.map(id => `<button class="pk sm ${id === r.sub ? 'on' : ''}" data-pk="${esc(id)}"><span><b>🛡 ${esc(nm(id))}</b></span>${id === r.sub ? '<s>✓</s>' : ''}</button>`).join('')}</div>` : '');
     $('#pkRefuse').hidden = !(r.sub && !isE(r.sub));
     $('#pkRefuse').textContent = r.sub ? `${nm(r.sub)} اعتذر ← حوّل للتالي` : '';
@@ -1282,6 +1283,8 @@
     saveSettings() { persist(); cloudConfig(); },
     // البدلاء بالترتيب لصف تأمين (بدون اللي عندهم الحد اليومي)
     ranked(row) { return candidates(row, state.rows, historyCounts(date), context()).filter(c => !c.man).map(c => c.t.id); },
+    // اللي كمّلوا حدّهم الأسبوعي: ما ينعرضون تلقائي، بس المدير المساعد يقدر يسندهم يدوي
+    rankedCap(row) { return candidates(row, state.rows, historyCounts(date), context()).filter(c => c.capW && !(db.settings.manualOnly || []).includes(c.t.id)).map(c => [c.t.id, c.wkn]); },
     // طلب تبديل من معلم (من التطبيق): يرتّبه تلقائيًا بنفس قواعد التبديل، ويفضّل الزميل المقترح إن أمكن
     swapRequest(iso, a, slots, reason, prefer, want) {
       if (iso !== date) { $('#dateInput').value = iso; swDraft = newDraft(); loadDate(iso); }
