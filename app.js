@@ -381,7 +381,7 @@
     const ov = new Map();   // "tid|slot" -> cell أو null
     const out = new Map();  // tid -> [فترات] خارج المدرسة (استئذان)
     for (const sw of st.swaps) {
-      out.set(sw.a, [...(out.get(sw.a) || []), winOf(sw)]);
+      out.set(sw.a, [...(out.get(sw.a) || []), ...winsOf(sw)]);
       for (const it of sw.items) {
         if (it === skipItem || !it.b) continue;
         ov.set(`${sw.a}|${it.s}`, null);
@@ -398,7 +398,23 @@
     const busyIvSwap = (tid, iv) => SLOT_ORDER.some(s => { const c = cell(tid, s); return c && !isMeeting(c) && overlap(ivOf(s, c.c), iv); });
     const meetIv = (tid, iv) => SLOT_ORDER.some(s => { const c = cell(tid, s); return c && isMeeting(c) && overlap(ivOf(s, c.c), iv); });
     const absentSet = new Set(Object.keys(st.absent));
-    return { d, cell, isOutIv, busyIv, busyIvSwap, meetIv, absentSet };
+    // الغياب الجزئي: الغائب بعض الحصص يعتبر موجود بس من بداية أول حصة يحضرها لنهاية آخر حصة يحضرها، وما ينعطى شي في حصة غيابه
+    const absWin = new Map();
+    for (const [tid, slots] of Object.entries(st.absent)) {
+      const cs = SLOT_ORDER.map(s => ({ s, c: byId[tid] && byId[tid].cells[`${d}-${s}`] })).filter(x => x.c);
+      const absIv = cs.filter(x => slots.includes(x.s)).map(x => ivOf(x.s, x.c.c));
+      const here = cs.filter(x => !slots.includes(x.s) && !BREAKS.has(x.s)).map(x => ivOf(x.s, x.c.c));
+      const full = !here.length || cs.filter(x => coverable(x.c)).every(x => slots.includes(x.s));
+      absWin.set(tid, full ? null : { absIv, span: [Math.min(...here.map(x => x[0])), Math.max(...here.map(x => x[1]))] });
+    }
+    // غائب وقت هالفترة؟ (الغائب اليوم كامل: دايمًا غائب)
+    const absAt = (tid, iv) => {
+      if (!absWin.has(tid)) return false;
+      const w = absWin.get(tid);
+      return !w || iv[0] < w.span[0] || iv[1] > w.span[1] || w.absIv.some(x => overlap(x, iv));
+    };
+    const partAbs = tid => absWin.has(tid) && !!absWin.get(tid);
+    return { d, cell, isOutIv, busyIv, busyIvSwap, meetIv, absentSet, absAt, partAbs };
   }
   // وقت خروج المستأذن [بداية، نهاية]
   function winOf(sw) {
@@ -407,7 +423,10 @@
     const ivs = (sw.slots || []).map(s => TIMES[s] || ivOf(s, ''));
     return ivs.length ? [Math.min(...ivs.map(x => x[0])), Math.max(...ivs.map(x => x[1]))] : [0, 0];
   }
+  // فترات الخروج: «حصص محددة» من الإدارة = المعلم موجود، بس حصصه المختارة بس هي اللي يتركها
+  const winsOf = sw => sw.mode === 'pick' && sw.stay ? (sw.items || []).map(it => ivOf(it.s, it.c)) : [winOf(sw)];
   const dayCells = (ctx, tid) => SLOT_ORDER.map(s => ({ s, cell: ctx.cell(tid, s) })).filter(x => x.cell);
+  const taughtToday = (ctx, tid) => { const ab = state.absent[tid] || []; return dayCells(ctx, tid).filter(x => !NON_TEACHING.has(x.cell.t) && !ab.includes(x.s)).length; };
   const coverable = cell => !NON_TEACHING.has(cell.t) || (cell.t === 'مراقبة' && db.settings.coverBreak);
 
   // ---------------- العدّ من السجل ----------------
@@ -452,8 +471,8 @@
     const covering = new Set(state.rows.map(r => r.sub).filter(Boolean));
     const opts = [];
     for (const b of T) {
-      if (b.id === a || !presentOn(b, ctx.d) || ctx.absentSet.has(b.id)) continue;
       const ivS = ivOf(it.s, it.c);
+      if (b.id === a || !presentOn(b, ctx.d) || ctx.absAt(b.id, ivS)) continue;
       if (ctx.busyIvSwap(b.id, ivS) || ctx.isOutIv(b.id, ivS)) continue; // البديل لازم يكون فاضي وقت حصة صاحب الطلب (الاجتماع العادي ما يمنع)
       const meetB = ctx.meetIv(b.id, ivS);
       for (const s2 of TEACH_SLOTS) {
@@ -465,14 +484,40 @@
         const vac = sw.reorder ? new Set(sw.items.map(x => x.s)) : null;
         // الحصص اللي صاحب الطلب داخلها أصلًا بتبديل ثاني في نفس اليوم — ما ينعطى فيها شي ثاني
         if (state.swaps.some(x => x !== sw && x.a === a && x.items.some(i => i.b && i.s2 === s2))) continue;
-        if (!sw.reorder && overlap(iv2, winOf(sw))) continue;          // صاحب الطلب برا المدرسة وقتها
-        if ((ctx.busyIvSwap(a, iv2) && !(vac && vac.has(s2))) || ctx.isOutIv(b.id, iv2)) continue; // صاحب الطلب فاضي وقتها (الاجتماع ما يمنع)
+        if (!sw.reorder && winsOf(sw).some(w => overlap(iv2, w))) continue;          // صاحب الطلب برا المدرسة وقتها
+        if ((ctx.busyIvSwap(a, iv2) && !(vac && vac.has(s2))) || ctx.isOutIv(b.id, iv2) || ctx.absAt(b.id, iv2)) continue; // صاحب الطلب فاضي وقتها (الاجتماع ما يمنع)
         // اللي ما عنده اجتماع يتقدّم على اللي عنده اجتماع
         const meet = meetB || ctx.meetIv(a, iv2);
         opts.push({ b: b.id, s2, t2: bc.t, meet, covering: covering.has(b.id), key: [covering.has(b.id) ? 1 : 0, meet ? 1 : 0, hist.swB[b.id] || 0, Math.abs(slotIdx(s2) - slotIdx(it.s)), b.teaching] });
       }
     }
     return opts.sort((x, y) => sortKey(x.key, y.key) || nm(x.b).localeCompare(nm(y.b), 'ar'));
+  }
+  // ليش ما فيه تبديل؟ أسباب بسيطة من الجدول نفسه (نفس شروط swapOptions)
+  function noSwapWhy(sw, it) {
+    const ctx = context(state, it), a = sw.a, an = nm(a).replace(/^أ\.\s*/, ''), ivS = ivOf(it.s, it.c);
+    const others = [];
+    for (const b of T) {
+      if (b.id === a || !presentOn(b, ctx.d)) continue;
+      for (const s2 of TEACH_SLOTS) {
+        if (s2 === it.s) continue;
+        const bc = ctx.cell(b.id, s2);
+        if (bc && !bc.swap && !NON_TEACHING.has(bc.t) && bc.c === it.c) others.push({ b: b.id, s2 });
+      }
+    }
+    if (!others.length) return [`ما فيه معلم ثاني يدخل الصف ${it.c} اليوم غير ${an}، فما فيه أحد يتبادل معه.`];
+    const vac = sw.reorder ? new Set(sw.items.map(x => x.s)) : null;
+    return others.sort((x, y) => slotIdx(x.s2) - slotIdx(y.s2)).map(({ b, s2 }) => {
+      const iv2 = ivOf(s2, it.c), bn = nm(b), why = [];
+      if (state.swaps.some(x => x !== sw && x.a === a && x.items.some(i => i.b && i.s2 === s2))) why.push(`${an} داخل فيها بتبديل ثاني`);
+      else if (sw.stay && sw.items.some(x => x.s === s2)) why.push(`${an} اختارها هي بعد للتبديل`);
+      else if (!sw.reorder && winsOf(sw).some(w => overlap(iv2, w))) why.push(`${an} طالع وقتها`);
+      else if (ctx.busyIvSwap(a, iv2) && !(vac && vac.has(s2))) why.push(`${an} عنده حصة وقتها`);
+      if (ctx.absAt(b, ivS) || ctx.absAt(b, iv2)) why.push(`${bn} غايب`);
+      else if (ctx.isOutIv(b, ivS) || ctx.isOutIv(b, iv2)) why.push(`${bn} مستأذن`);
+      else if (ctx.busyIvSwap(b, ivS)) why.push(`${bn} عنده حصة في ${SLOT_NAME[it.s]}`);
+      return `الحصة ${SLOT_NAME[s2]} مع ${bn}: ${why.join('، ') || 'ما ينفع'}`;
+    });
   }
   function resolveSwaps() {
     const hist = historyCounts(date);
@@ -502,7 +547,7 @@
       // مراقبة الفسحة اللي تصادف وقت خروجه
       if (db.settings.coverBreak) for (const s of ['B1', 'B2']) {
         const c = ctx.cell(sw.a, s);
-        if (c && c.t === 'مراقبة' && overlap(TIMES[s], winOf(sw))) list.push({ slot: s, c: '', t: c.post ? `مراقبة — ${c.post}` : c.t, absent: sw.a, kind: 'out' });
+        if (c && c.t === 'مراقبة' && winsOf(sw).some(w => overlap(ivOf(s, ''), w))) list.push({ slot: s, c: '', t: c.post ? `مراقبة — ${c.post}` : c.t, absent: sw.a, kind: 'out' });
       }
     }
     return list;
@@ -510,7 +555,8 @@
 
   // أطول سلسلة متتالية: الحصص + مراقبة الفسحة (الفسحة بدون مراقبة تقطع السلسلة)
   function runAfter(ctx, tid, s, extra) {
-    const has = x => { const c = ctx.cell(tid, x); return BREAKS.has(x) ? !!c && c.t === 'مراقبة' : !!c; };
+    const ab = state.absent[tid] || [];
+    const has = x => { const c = ctx.cell(tid, x); return !ab.includes(x) && (BREAKS.has(x) ? !!c && c.t === 'مراقبة' : !!c); };
     const teach = new Set(SLOT_ORDER.filter(has));
     extra.forEach(x => teach.add(x)); teach.add(s);
     let best = 0, run = 0;
@@ -518,6 +564,20 @@
     return best;
   }
 
+  // كم حصة ورا بعض قبل هالحصة وبعدها (نفس طريقة runAfter: الفسحة بدون مراقبة تقطع السلسلة)
+  function runAround(ctx, tid, s, extra) {
+    const ab = state.absent[tid] || [];
+    const has = x => { const c = ctx.cell(tid, x); return !ab.includes(x) && (BREAKS.has(x) ? !!c && c.t === 'مراقبة' : !!c); };
+    const on = new Set(SLOT_ORDER.filter(has)); extra.forEach(x => on.add(x));
+    const i = slotIdx(s); let before = 0, after = 0;
+    for (let k = i - 1; k >= 0 && on.has(SLOT_ORDER[k]); k--) before++;
+    for (let k = i + 1; k < SLOT_ORDER.length && on.has(SLOT_ORDER[k]); k++) after++;
+    return { before, after, run: before + after + 1 };
+  }
+  const ORD_F = ['الأولى', 'الثانية', 'الثالثة', 'الرابعة', 'الخامسة', 'السادسة', 'السابعة', 'الثامنة', 'التاسعة'];
+  const runText = ra => ra.after === 0 ? `عنده ${arNum(ra.before)} ورا بعض، وهذي بتكون ${ORD_F[ra.run - 1] || arNum(ra.run)}`
+    : ra.before === 0 ? `بعدها عنده ${arNum(ra.after)} ورا بعض، فبتصير ${arNum(ra.run)} متتالية`
+    : `بتصير عنده ${arNum(ra.run)} ورا بعض (${arNum(ra.before)} قبلها و${arNum(ra.after)} بعدها)`;
   const PE = () => new Set(T.filter(t => t.dept === 'التربية الرياضية').map(t => t.id));
   const HEAVY = 19, DAY_HEAVY = 4; // 4 حصص فأكثر في نفس اليوم = للضرورة مع تنبيه للمدير المساعد
   function candidates(row, rows, hist, ctx) {
@@ -529,7 +589,7 @@
     rows.forEach(r => { if (r !== row && r.sub) { all[r.sub] = (all[r.sub] || 0) + 1; if (BREAKS.has(r.slot) === isB) tc[r.sub] = (tc[r.sub] || 0) + 1; (extra[r.sub] = extra[r.sub] || []).push(r.slot); } });
     // سقف قاطع: لا يُعطى المعلم أكثر من تأمينين في اليوم (التأمين + المراقبة معًا)
     const CAP = Math.max(2, db.settings.maxPerDay || 1);
-    const list = T.filter(t => !NO_COVER.has(t.id) && (all[t.id] || 0) < CAP && presentOn(t, ctx.d) && !ctx.absentSet.has(t.id) && !ctx.isOutIv(t.id, iv) && !ctx.busyIv(t.id, iv) && !taken.has(t.id) && !(row.refused || []).includes(t.id) && supAllows(t.id, row.c, s));
+    const list = T.filter(t => !NO_COVER.has(t.id) && (all[t.id] || 0) < CAP && presentOn(t, ctx.d) && !ctx.absAt(t.id, iv) && !ctx.isOutIv(t.id, iv) && !ctx.busyIv(t.id, iv) && !taken.has(t.id) && !(row.refused || []).includes(t.id) && supAllows(t.id, row.c, s));
     const inSwap = new Set(state.swaps.flatMap(sw => [sw.a, ...sw.items.map(it => it.b)]).filter(Boolean));
     const manS = new Set(db.settings.manualOnly || []), coS = new Set(db.settings.coords || []);
     const peRow = PE().has(row.absent);
@@ -542,14 +602,14 @@
     // قسم التربية الإسلامية (قرار أ. طلال 29 نوفمبر): اللي كمّل حصتين تأمين بالأسبوع ما ينعرض عليه أي تأمين لين نهاية الأسبوع
     if (!isB) for (let i = list.length - 1; i >= 0; i--) if (list[i].dept === ISL_DEPT && islBlocked(list[i].id, tdy)) list.splice(i, 1);
     // 4 حصص في اليوم حد أقصى: اللي عنده 3 (حصصه + تأميناته اليوم) ياخذ الرابعة عادي، واللي عنده 4 ما ياخذ خامسة أبد (طلب المدير المساعد)
-    if (!isB) for (let i = list.length - 1; i >= 0; i--) { const id = list[i].id; if (dayCells(ctx, id).filter(x => !NON_TEACHING.has(x.cell.t)).length + (tdy[id] || 0) >= DAY_HEAVY) list.splice(i, 1); }
+    if (!isB) for (let i = list.length - 1; i >= 0; i--) { const id = list[i].id; if (taughtToday(ctx, id) + (tdy[id] || 0) >= DAY_HEAVY) list.splice(i, 1); }
     // غياب معلم رياضة: يغطيه معلمو الرياضة بس (تلقائي) — وغير الرياضة ما يدخل عنهم
     if (peRow) for (let i = list.length - 1; i >= 0; i--) if (!PE().has(list[i].id)) list.splice(i, 1);
     const minHist = list.length ? Math.min(...list.map(t => hist.cnt[t.id] || 0)) : 0;
     return list.map(t => {
       const h = hist.cnt[t.id] || 0, n = tc[t.id] || 0, same = t.dept === absT.dept;
-      const load = dayCells(ctx, t.id).filter(x => !NON_TEACHING.has(x.cell.t)).length;
-      const run = runAfter(ctx, t.id, s, extra[t.id] || []);
+      const load = taughtToday(ctx, t.id);
+      const run = runAfter(ctx, t.id, s, extra[t.id] || []), ra = runAround(ctx, t.id, s, extra[t.id] || []);
       const nAll = all[t.id] || 0;
       const capW = !isB && wkN(t.id) >= WEEK_CAP;
       const man = (manS.has(t.id) && !peRow) || capW, co = coS.has(t.id), heavy = (t.total || 0) >= HEAVY, dh = load + nAll >= DAY_HEAVY, isl = !isB && t.dept === ISL_DEPT && wkN(t.id) >= ISL_WEEK_SOFT, coord = co || heavy || dh || isl;
@@ -560,12 +620,12 @@
         const adjS = nb.filter(x => ex.includes(x) || (ctx.cell(t.id, x) && !NON_TEACHING.has(ctx.cell(t.id, x).t)));
         const adj = adjS.length;
         const over = n >= 1 || nAll >= db.settings.maxPerDay, duty = DUTY_T.has(t.id), consec = db.settings.avoidConsec && run >= 4 ? 1 : 0;
-        return { t, h, n, nAll, same, load, run, over, duty, adj, adjS, man, capW, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, adj, consec, duty ? 0 : 1, load, t.teaching, hist.duty[t.id] || 0, h] };
+        return { t, h, n, nAll, same, load, run, ra, over, duty, adj, adjS, man, capW, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, adj, consec, duty ? 0 : 1, load, t.teaching, hist.duty[t.id] || 0, h] };
       }
       const over = n >= db.settings.maxPerDay || nAll >= db.settings.maxPerDay;
       const deptTier = db.settings.deptFirst && same && h - minHist <= 2 ? 0 : 1;
       const consec = db.settings.avoidConsec && run >= 4 ? 1 : 0;
-      return { t, h, n, nAll, same, load, run, over, man, capW, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, coord && !same ? 1 : 0, nAll, inSwap.has(t.id) ? 1 : 0, consec, deptTier, h, load, t.total] };
+      return { t, h, n, nAll, same, load, run, ra, over, man, capW, coord, co, heavy, dh, isl, wkn: wkN(t.id), swp: inSwap.has(t.id), key: [man ? 1 : 0, dh ? 1 : 0, isl ? 1 : 0, over ? 1 : 0, coord ? 1 : 0, coord && !same ? 1 : 0, nAll, inSwap.has(t.id) ? 1 : 0, consec, deptTier, h, load, t.total] };
     }).sort((a, b) => sortKey(a.key, b.key) || a.t.name.localeCompare(b.t.name, 'ar'));
   }
 
@@ -694,7 +754,7 @@
   }
   // ملاحظة المرشّح بكلام بسيط
   const candNote = (c, r) => [c.same ? 'نفس القسم' : c.t.dept, c.h ? `أمّن سابقًا ${arNum(c.h)} ${c.h > 2 ? 'مرات' : 'مرة'}` : 'ما أمّن سابقًا', `نصابه اليوم ${arNum(c.load)} ${c.load > 2 && c.load < 11 ? 'حصص' : 'حصة'}`, c.swp ? 'عنده تبديل اليوم' : ''].filter(Boolean).join('، ');
-  const candWarn = (c, r, all) => [c.capW ? `أمّن ${arNum(c.wkn)} حصص هذا الأسبوع — اختيار يدوي من المدير المساعد` : all && c.man ? 'معلم رياضة — اختيار يدوي من الإدارة' : '', c.co ? 'منسق القسم — للضرورة فقط' : '', c.dh ? `عنده ${arNum(c.load + c.nAll)} حصص اليوم — للضرورة` : '', c.isl ? `أمّن ${arNum(c.wkn)} حصص هذا الأسبوع — للضرورة` : '', c.heavy && !c.co && !c.dh ? `نصابه ${arNum(c.t.total)} حصة — للضرورة فقط` : '', c.coord && !c.same && !BREAKS.has(r.slot) ? 'من خارج قسمه' : '', c.over ? `${c.nAll ? 'تأمين ثانٍ اليوم' : 'مراقبة ثانية'} — للضرورة فقط` : '', c.adj ? `عنده حصة ${c.adjS.map(x => slotIdx(x) < slotIdx(r.slot) ? 'قبل' : 'بعد').join(' و')} الفسحة` : '', all && c.run >= 4 ? `${arNum(c.run)} حصص متتالية` : ''].filter(Boolean);
+  const candWarn = (c, r, all) => [c.capW ? `أمّن ${arNum(c.wkn)} حصص هذا الأسبوع — اختيار يدوي من المدير المساعد` : all && c.man ? 'معلم رياضة — اختيار يدوي من الإدارة' : '', c.co ? 'منسق القسم — للضرورة فقط' : '', c.dh ? `عنده ${arNum(c.load + c.nAll)} حصص اليوم — للضرورة` : '', c.isl ? `أمّن ${arNum(c.wkn)} حصص هذا الأسبوع — للضرورة` : '', c.heavy && !c.co && !c.dh ? `نصابه ${arNum(c.t.total)} حصة — للضرورة فقط` : '', c.coord && !c.same && !BREAKS.has(r.slot) ? 'من خارج قسمه' : '', c.over ? `${c.nAll ? 'تأمين ثانٍ اليوم' : 'مراقبة ثانية'} — للضرورة فقط` : '', c.adj ? `عنده حصة ${c.adjS.map(x => slotIdx(x) < slotIdx(r.slot) ? 'قبل' : 'بعد').join(' و')} الفسحة` : '', c.ra && c.ra.run >= 4 ? runText(c.ra) : ''].filter(Boolean);
   function rowInfo(r, i, hist, ctx) {
     const cands = candidates(r, state.rows, hist, ctx);
     const cur = cands.find(c => c.t.id === r.sub);
@@ -785,8 +845,8 @@
 
   // ---------------- العرض: التبديل ----------------
   // وقت الخروج: من بداية حصة إلى ما قبل حصة الرجوع (أو نهاية الدوام)
-  let swDraft = { a: '', from: '', to: 'end' };
-  const newDraft = (a = '') => ({ a, from: '', to: 'end' });
+  let swDraft = { a: '', from: '', to: 'end', mode: 'from', picks: [] };
+  const newDraft = (a = '', mode = 'from') => ({ a, from: '', to: 'end', mode, picks: [] });
   function renderSwapForm() {
     const ctx = context();
     const busyA = new Set(state.swaps.map(s => s.a));
@@ -808,8 +868,17 @@
     if (swDraft.to !== 'end' && !later.includes(swDraft.to)) swDraft.to = 'end';
     $('#swTo').innerHTML = `<option value="end">ما يرجع (لنهاية الدوام)</option>` + later.map(s => `<option value="${s}">يرجع الحصة ${SLOT_NAME[s]}</option>`).join('');
     $('#swTo').value = swDraft.to;
+    // طريقتين: وقت خروج ورجوع، أو حصص محددة (يختار أكثر من حصة والمعلم باقي بالمدرسة)
+    const pick = swDraft.mode === 'pick';
+    document.querySelectorAll('[data-swm]').forEach(b => { b.classList.toggle('on', b.dataset.swm === swDraft.mode); b.setAttribute('aria-pressed', b.dataset.swm === swDraft.mode); });
+    $('#swTimeWrap').hidden = pick; $('#swPicks').hidden = !pick;
+    const taken = new Set(state.swaps.filter(x => x.a === a).flatMap(x => x.items.map(i => i.s)));
+    swDraft.picks = swDraft.picks.filter(s => teach.some(x => x.s === s) && !taken.has(s));
+    if (pick) $('#swPicks').innerHTML = teach.length ? teach.map(({ s, cell }) => taken.has(s)
+      ? `<span class="pill na" title="عليها تبديل من قبل">${SLOT_NAME[s]}<small>عليها تبديل</small></span>`
+      : `<button type="button" class="pill ${swDraft.picks.includes(s) ? 'on' : ''}" data-swpk="${s}" aria-pressed="${swDraft.picks.includes(s)}">${SLOT_NAME[s]}<small>${cell.c ? codeHTML(cell.c) + ' ' : ''}${esc(cell.t)}</small></button>`).join('') : '<span class="muted">ما عنده حصص اليوم</span>';
     const n = swSlots().length;
-    $('#swCount').textContent = n ? `عنده ${arNum(n)} حصة في هالوقت` : 'ما عنده حصص في هالوقت';
+    $('#swCount').textContent = pick ? (n ? `اخترت ${arNum(n)} ${n === 1 ? 'حصة' : 'حصص'} · تقدر تختار أكثر من حصة، والنظام يوزّع التبديل عليها تلقائيًا` : 'اضغط على الحصص اللي يبي يبدّلها (حصة أو أكثر)') : n ? `عنده ${arNum(n)} حصة في هالوقت` : 'ما عنده حصص في هالوقت';
     $('#btnSwap').disabled = !n;
   }
   // كل الأوقات اللي يكون فيها برا المدرسة (مع الفسحة)
@@ -819,10 +888,11 @@
   // حصصه التدريسية داخل وقت الخروج
   function swSlots() {
     if (!swDraft.a) return [];
+    if (swDraft.mode === 'pick') return SLOT_ORDER.filter(s => swDraft.picks.includes(s));
     const win = swWindow();
     return dayCells(context(), swDraft.a).filter(x => !NON_TEACHING.has(x.cell.t) && overlap(ivOf(x.s, x.cell.c), win)).map(x => x.s);
   }
-  const swWhen = sw => sw.mode === 'pick' ? 'حصص محددة'
+  const swWhen = sw => sw.mode === 'pick' ? (sw.stay ? `حصص محددة (${sw.items.map(it => SLOT_NAME[it.s]).join('، ')}) — باقي في المدرسة` : 'حصص محددة')
     : `يطلع من الحصة ${SLOT_NAME[sw.from]}${sw.to && sw.to !== 'end' ? ` ويرجع الحصة ${SLOT_NAME[sw.to]}` : ' لنهاية الدوام'}`;
 
   function renderSwaps() {
@@ -836,7 +906,8 @@
         const picks = top.length ? `<div class="picks">${top.map((o, k) => `<button class="pick ${o.b === it.b && o.s2 === it.s2 ? 'on' : ''}" data-swpick="${si}|${ii}" data-v="${o.b}|${o.s2}"><span class="rk">${RANK[k]}</span>${esc(nm(o.b).replace(/^أ\.\s*/, ''))} <small>(${SLOT_NAME[o.s2]})</small>${k === 0 ? '<i>الأنسب</i>' : ''}</button>`).join('')}</div>` : '';
         const opts = all.map(o => `<option value="${o.b}|${o.s2}" ${o.b === it.b && o.s2 === it.s2 ? 'selected' : ''}>${esc(nm(o.b))}${o.covering ? ' (عنده تأمين اليوم)' : ''}</option>`).join('');
         const sel = `<select data-sw="${si}" data-it="${ii}" aria-label="من يدخل الحصة ${SLOT_NAME[it.s]}"><option value="" ${!it.b && !it.none ? 'selected' : ''}>${db.settings.swapMode === 'manual' && !it.none ? '— اختر البديل —' : '— للتأمين —'}</option>${db.settings.swapMode === 'manual' ? `<option value="__cover" ${it.none ? 'selected' : ''}>— بدون تبديل (يدخل التأمين) —</option>` : ''}${opts}</select>`;
-        const first = `<tr class="${it.b ? 'pair-a' : 'missing'}"><td rowspan="${it.b ? 2 : 1}" data-l="الصف">${codeHTML(it.c)}</td><td class="per" data-l="الحصة">${slotLabel(it.s, it.c)}</td><td data-l="المعلم">${it.b ? '<span class="role-tag">البديل</span>' : ''}${picks}${sel}</td></tr>`;
+        const why = !all.length ? `<div class="sw-why"><b>ما فيه تبديل صحيح لهذي الحصة${state.rows.some(r => r.absent === sw.a && r.slot === it.s) ? '، فدخلت جدول التأمين' : ''}.</b> السبب من الجدول:<ul>${noSwapWhy(sw, it).map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '';
+        const first = `<tr class="${it.b ? 'pair-a' : 'missing'}"><td rowspan="${it.b ? 2 : 1}" data-l="الصف">${codeHTML(it.c)}</td><td class="per" data-l="الحصة">${slotLabel(it.s, it.c)}</td><td data-l="المعلم">${it.b ? '<span class="role-tag">البديل</span>' : ''}${picks}${sel}${why}</td></tr>`;
         const second = it.b ? `<tr class="pair-b"><td class="per" data-l="الحصة">${slotLabel(it.s2, it.c)}</td><td data-l="المعلم"><span class="role-tag">المستأذن</span><b>${esc(nm(sw.a))}</b></td></tr>` : '';
         return first + second;
       }).join('');
@@ -1164,15 +1235,21 @@
   $('#btnPdf').addEventListener('click', e => pdfDay(date, state, e.currentTarget));
 
   // التبديل
-  $('#swTeacher').addEventListener('change', e => { swDraft = newDraft(e.target.value); renderSwapForm(); });
+  $('#swTeacher').addEventListener('change', e => { swDraft = newDraft(e.target.value, swDraft.mode); renderSwapForm(); });
+  $('#swModeWrap').addEventListener('click', e => {
+    const m = e.target.closest('[data-swm]'), pk = e.target.closest('[data-swpk]');
+    if (m) { swDraft.mode = m.dataset.swm; renderSwapForm(); }
+    else if (pk) { const s = pk.dataset.swpk; swDraft.picks = swDraft.picks.includes(s) ? swDraft.picks.filter(x => x !== s) : [...swDraft.picks, s]; renderSwapForm(); }
+  });
   $('#swFrom').addEventListener('change', e => { swDraft.from = e.target.value; renderSwapForm(); });
   $('#swTo').addEventListener('change', e => { swDraft.to = e.target.value; renderSwapForm(); });
   $('#btnSwap').addEventListener('click', () => {
     const slots = swSlots(); if (!swDraft.a || !slots.length) return;
     const ctx = context();
     const items = slots.map(s => { const c = ctx.cell(swDraft.a, s); return { s, c: c.c, t: c.t, b: '', s2: '', t2: '' }; });
-    state.swaps.push({ a: swDraft.a, mode: 'from', from: swDraft.from, to: swDraft.to, win: swWindow(), reason: $('#swReason').value.trim(), items });
-    swDraft = newDraft(); $('#swReason').value = '';
+    if (swDraft.mode === 'pick') state.swaps.push({ a: swDraft.a, mode: 'pick', stay: true, slots, reason: $('#swReason').value.trim(), items });
+    else state.swaps.push({ a: swDraft.a, mode: 'from', from: swDraft.from, to: swDraft.to, win: swWindow(), reason: $('#swReason').value.trim(), items });
+    swDraft = newDraft('', swDraft.mode); $('#swReason').value = '';
     afterChange();
     const sw = state.swaps[state.swaps.length - 1];
     const ok = sw.items.filter(it => it.b).length;
@@ -1368,7 +1445,7 @@
     dayHeavyAssigned() {
       if (D() === -1) return [];
       const ctx = context(), out = [];
-      state.rows.forEach(r => { if (!r.sub || isE(r.sub)) return; const n = dayCells(ctx, r.sub).filter(x => !NON_TEACHING.has(x.cell.t)).length; if (n >= DAY_HEAVY) out.push(`• ${nm(r.sub)} — عنده ${arNum(n)} حصص، ويأمّن ${slotPlain(r.slot, r.c).name} (${r.c || ''})`); });
+      state.rows.forEach(r => { if (!r.sub || isE(r.sub)) return; const n = taughtToday(ctx, r.sub); if (n >= DAY_HEAVY) out.push(`• ${nm(r.sub)} — عنده ${arNum(n)} حصص، ويأمّن ${slotPlain(r.slot, r.c).name} (${r.c || ''})`); });
       return out;
     },
     openSwap() { document.querySelector('.tab[data-tab="swaps"]').click(); },
