@@ -128,6 +128,9 @@
     if (BREAK_GRADES[slot]) return list.some(c => BREAK_GRADES[slot].includes(c.slice(1)));  // مراقبة فسحة مرحلته
     return !!code && code.split(' / ').every(c => list.includes(c));
   };
+  // قرار أ. طلال سعود (7 ديسمبر): ما يُقترح للتأمين إلا في السادس والأول إعدادي وثاني إعدادي 4 — لا تلقائي ولا يدوي
+  const CLASS_ONLY = { t3: c => c.slice(1) === 'ب6' || c.slice(1) === 'ع1' || c === '4ع2' };
+  const classOk = (id, code) => !CLASS_ONLY[id] || !code || code.split(' / ').every(CLASS_ONLY[id]);
   const emergencyList = () => (db.settings.emergency || '').split('\n').map(x => x.trim()).filter(Boolean);
 
   let toastTimer;
@@ -589,7 +592,7 @@
     rows.forEach(r => { if (r !== row && r.sub) { all[r.sub] = (all[r.sub] || 0) + 1; if (BREAKS.has(r.slot) === isB) tc[r.sub] = (tc[r.sub] || 0) + 1; (extra[r.sub] = extra[r.sub] || []).push(r.slot); } });
     // سقف قاطع: لا يُعطى المعلم أكثر من تأمينين في اليوم (التأمين + المراقبة معًا)
     const CAP = Math.max(2, db.settings.maxPerDay || 1);
-    const list = T.filter(t => !NO_COVER.has(t.id) && (all[t.id] || 0) < CAP && presentOn(t, ctx.d) && !ctx.absAt(t.id, iv) && !ctx.isOutIv(t.id, iv) && !ctx.busyIv(t.id, iv) && !taken.has(t.id) && !(row.refused || []).includes(t.id) && supAllows(t.id, row.c, s));
+    const list = T.filter(t => !NO_COVER.has(t.id) && (all[t.id] || 0) < CAP && presentOn(t, ctx.d) && !ctx.absAt(t.id, iv) && !ctx.isOutIv(t.id, iv) && !ctx.busyIv(t.id, iv) && !taken.has(t.id) && !(row.refused || []).includes(t.id) && supAllows(t.id, row.c, s) && classOk(t.id, row.c));
     const inSwap = new Set(state.swaps.flatMap(sw => [sw.a, ...sw.items.map(it => it.b)]).filter(Boolean));
     const manS = new Set(db.settings.manualOnly || []), coS = new Set(db.settings.coords || []);
     const peRow = PE().has(row.absent);
@@ -1122,6 +1125,7 @@
       <div class="rule"><i class="r-man">✋</i><div><b>يدوي فقط (التربية الرياضية)</b><small>ما ينختارون تلقائيًا ولا بعد اعتذار أحد — الإدارة تختارهم بنفسها من «تغيير» إذا بغت</small><div class="rns">${names([...man])}</div></div></div>
       <div class="rule"><i class="r-co">⚠</i><div><b>المنسقون والمعلمون الأوائل — للضرورة فقط</b><small>يُجرَّب كل المعلمين قبلهم، ولو اضطر البرنامج يعطيهم تطلع علامة برتقالية</small><div class="rns">${names([...co])}</div></div></div>
       <div class="rule"><i class="r-co">📚</i><div><b>أصحاب النصاب العالي (19 و20 حصة) — للضرورة فقط، ومن قسمهم</b><small>ما يأمّنون إلا إذا ما فيه غيرهم، وإذا اضطر البرنامج يختار من نفس قسم الغائب أول، ومن خارج القسم آخر شي مع تنبيه</small><div class="rns">${names(T.filter(t => (t.total || 0) >= HEAVY && !NO_COVER.has(t.id) && !(db.settings.manualOnly || []).includes(t.id)).map(t => t.id))}</div></div></div>
+      <div class="rule"><i class="r-nc">🎯</i><div><b>تأمين في صفوف محددة فقط</b><small>أ. طلال سعود: السادس والأول إعدادي وثاني إعدادي ٤ فقط — ما ينعرض في ثاني إعدادي ١ و٢ و٣ ولا الثالث إعدادي، لا تلقائي ولا يدوي</small></div></div>
       <div class="rule"><i class="r-co">④</i><div><b>4 حصص في اليوم حد أقصى</b><small>اللي عنده 3 حصص ياخذ الرابعة تأمين عادي، واللي عنده 4 حصص (مع تأميناته) ما ياخذ خامسة أبد — لا تلقائي ولا يدوي</small></div></div>
       <div class="rule"><i class="r-co">٢</i><div><b>معلمو التربية الإسلامية — حصتين تأمين بالأسبوع، وفوقها للضرورة فقط</b><small>بعد حصتين في الأسبوع (الأحد–الخميس) ما ينختار إلا إذا ما فيه غيره، مع علامة برتقالية</small></div></div>
       <div class="rule"><i class="r-sup">١</i><div><b>المشرفون — تأمين واحد بالأسبوع كحد أقصى</b><small>وفي صفوف إشرافهم فقط؛ بعد التأمين الأول ما ينختارون لين الأسبوع الجاي</small></div></div>
@@ -1351,7 +1355,7 @@
 
   // ---------------- واجهة للتطبيق الثلاثي (sync-admin.js) ----------------
   window.APT = {
-    T, byId, nm, isE, DAYS, slotPlain, supOf, supAllows, supLabel, BREAK_GRADES, weekdayName, fmtG, fmtH, isoOf, toast, ask, esc,
+    T, byId, nm, isE, DAYS, slotPlain, supOf, supAllows, classOk, supLabel, BREAK_GRADES, weekdayName, fmtG, fmtH, isoOf, toast, ask, esc,
     get date() { return date; },
     locked(iso) { return !!LOCK[iso || date]; },
     get state() { return state; },
