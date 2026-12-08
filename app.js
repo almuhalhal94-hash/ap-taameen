@@ -131,6 +131,9 @@
   // قرار أ. طلال سعود (7 ديسمبر): ما يُقترح للتأمين إلا في السادس والأول إعدادي وثاني إعدادي 4 — لا تلقائي ولا يدوي
   const CLASS_ONLY = { t3: c => c.slice(1) === 'ب6' || c.slice(1) === 'ع1' || c === '4ع2' };
   const classOk = (id, code) => !CLASS_ONLY[id] || !code || code.split(' / ').every(CLASS_ONLY[id]);
+  // قرار أ. طلال (8 ديسمبر): الأربعاء 9 والخميس 10 ديسمبر بس — التربية الإسلامية ما تنعرض لأي تأمين (لا تلقائي ولا يدوي ولا احتياط ولا مراقبة)، ومن الأحد يرجعون طبيعي
+  const ISL_OFF_DAYS = new Set(['2026-12-09', '2026-12-10']);
+  const islOffToday = t => ISL_OFF_DAYS.has(date) && t.dept === 'التربية الإسلامية';
   const emergencyList = () => (db.settings.emergency || '').split('\n').map(x => x.trim()).filter(Boolean);
 
   let toastTimer;
@@ -592,7 +595,7 @@
     rows.forEach(r => { if (r !== row && r.sub) { all[r.sub] = (all[r.sub] || 0) + 1; if (BREAKS.has(r.slot) === isB) tc[r.sub] = (tc[r.sub] || 0) + 1; (extra[r.sub] = extra[r.sub] || []).push(r.slot); } });
     // سقف قاطع: لا يُعطى المعلم أكثر من تأمينين في اليوم (التأمين + المراقبة معًا)
     const CAP = Math.max(2, db.settings.maxPerDay || 1);
-    const list = T.filter(t => !NO_COVER.has(t.id) && (all[t.id] || 0) < CAP && presentOn(t, ctx.d) && !ctx.absAt(t.id, iv) && !ctx.isOutIv(t.id, iv) && !ctx.busyIv(t.id, iv) && !taken.has(t.id) && !(row.refused || []).includes(t.id) && supAllows(t.id, row.c, s) && classOk(t.id, row.c));
+    const list = T.filter(t => !NO_COVER.has(t.id) && (all[t.id] || 0) < CAP && presentOn(t, ctx.d) && !ctx.absAt(t.id, iv) && !ctx.isOutIv(t.id, iv) && !ctx.busyIv(t.id, iv) && !taken.has(t.id) && !(row.refused || []).includes(t.id) && supAllows(t.id, row.c, s) && classOk(t.id, row.c) && !islOffToday(t));
     const inSwap = new Set(state.swaps.flatMap(sw => [sw.a, ...sw.items.map(it => it.b)]).filter(Boolean));
     const manS = new Set(db.settings.manualOnly || []), coS = new Set(db.settings.coords || []);
     const peRow = PE().has(row.absent);
