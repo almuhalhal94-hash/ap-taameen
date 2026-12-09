@@ -43,9 +43,9 @@
       });
     }
     for (const sw of st.swaps) {
-      if (st.absent[sw.a]) continue;
+      const absS = st.absent[sw.a] || [];
       for (const it of sw.items) {
-        if (!it.b) continue;
+        if (!it.b || absS.includes(it.s)) continue; // الغياب الجزئي: التبديل يمشي في الحصص اللي هو موجود فيها
         const sp = A.slotPlain(it.s, it.c), sp2 = A.slotPlain(it.s2, it.c);
         const backups = A.swapRanked(sw, it).filter(o => o.b !== it.b).slice(0, 8).map(o => { const p = A.slotPlain(o.s2, it.c); return { ...o, s2Name: p.name, s2Time: p.time }; });
         list.push({

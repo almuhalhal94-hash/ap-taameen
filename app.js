@@ -491,7 +491,7 @@
         // الحصص اللي صاحب الطلب داخلها أصلًا بتبديل ثاني في نفس اليوم — ما ينعطى فيها شي ثاني
         if (state.swaps.some(x => x !== sw && x.a === a && x.items.some(i => i.b && i.s2 === s2))) continue;
         if (!sw.reorder && winsOf(sw).some(w => overlap(iv2, w))) continue;          // صاحب الطلب برا المدرسة وقتها
-        if ((ctx.busyIvSwap(a, iv2) && !(vac && vac.has(s2))) || ctx.isOutIv(b.id, iv2) || ctx.absAt(b.id, iv2)) continue; // صاحب الطلب فاضي وقتها (الاجتماع ما يمنع)
+        if ((ctx.busyIvSwap(a, iv2) && !(vac && vac.has(s2))) || ctx.isOutIv(b.id, iv2) || ctx.absAt(b.id, iv2) || ctx.absAt(a, iv2)) continue; // صاحب الطلب فاضي وقتها (الاجتماع ما يمنع)
         // اللي ما عنده اجتماع يتقدّم على اللي عنده اجتماع
         const meet = meetB || ctx.meetIv(a, iv2);
         opts.push({ b: b.id, s2, t2: bc.t, meet, covering: covering.has(b.id), key: [covering.has(b.id) ? 1 : 0, meet ? 1 : 0, hist.swB[b.id] || 0, Math.abs(slotIdx(s2) - slotIdx(it.s)), b.teaching] });
@@ -548,7 +548,7 @@
       for (const { s, cell } of dayCells(ctx, tid)) if (slots.includes(s) && coverable(cell)) list.push({ slot: s, c: cell.c, t: cell.post ? `مراقبة — ${cell.post}` : cell.t, absent: tid, kind: 'abs' });
     }
     for (const sw of state.swaps) {
-      if (ctx.absentSet.has(sw.a)) continue;
+      if (ctx.absentSet.has(sw.a) && !ctx.partAbs(sw.a)) continue;
       for (const it of sw.items) if (!it.b && (it.none || db.settings.swapMode !== 'manual')) list.push({ slot: it.s, c: it.c, t: it.t, absent: sw.a, kind: 'out' });
       // مراقبة الفسحة اللي تصادف وقت خروجه
       if (db.settings.coverBreak) for (const s of ['B1', 'B2']) {
@@ -857,10 +857,10 @@
     const ctx = context();
     const busyA = new Set(state.swaps.map(s => s.a));
     const opts = deptOrder.map(dep => {
-      const ts = T.filter(t => t.dept === dep && presentOn(t, ctx.d) && !ctx.absentSet.has(t.id) && !busyA.has(t.id));
+      const ts = T.filter(t => t.dept === dep && presentOn(t, ctx.d) && (!ctx.absentSet.has(t.id) || ctx.partAbs(t.id)) && !busyA.has(t.id));
       return ts.length ? `<optgroup label="${esc(dep)}">${ts.map(t => `<option value="${t.id}" ${t.id === swDraft.a ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>` : '';
     }).join('');
-    if (swDraft.a && (busyA.has(swDraft.a) || ctx.absentSet.has(swDraft.a))) swDraft = newDraft();
+    if (swDraft.a && (busyA.has(swDraft.a) || (ctx.absentSet.has(swDraft.a) && !ctx.partAbs(swDraft.a)))) swDraft = newDraft();
     $('#swTeacher').innerHTML = `<option value="">— اختر المعلم —</option>${opts}`;
     $('#swTeacher').value = swDraft.a;
     const a = swDraft.a;
@@ -1376,8 +1376,10 @@
       // عنده تبديل من قبل في نفس اليوم؟ الطلب الجديد ينضاف، بس الحصص اللي عليها تبديل ما تتلخبط
       const before = new Set(state.swaps.filter(x => x.a === a).flatMap(x => x.items.map(i => i.s)));
       const ctx = context();
-      if (ctx.absentSet.has(a)) return { err: `${nm(a)} مسجّل غائب في هذا اليوم.` };
-      const own = slots.filter(x => { const c = ctx.cell(a, x); return c && !NON_TEACHING.has(c.t) && !before.has(x); });
+      // الغياب الجزئي (بعض الحصص): يقدر يبدّل في الحصص اللي هو موجود فيها
+      if (ctx.absentSet.has(a) && !ctx.partAbs(a)) return { err: `${nm(a)} مسجّل غائب في هذا اليوم.` };
+      const absS = state.absent[a] || [];
+      const own = slots.filter(x => { const c = ctx.cell(a, x); return c && !NON_TEACHING.has(c.t) && !before.has(x) && !absS.includes(x); });
       if (!own.length && slots.some(x => before.has(x))) return { err: `الحصص المطلوبة (${slots.map(x => SLOT_NAME[x]).join('، ')}) عليها تبديل معتمد من قبل لـ ${nm(a)} — عدّله من «التبديل والاستئذان».` };
       if (!own.length) return { err: `${nm(a)} ما عنده حصص تدريس في الحصص المطلوبة (${slots.map(x => SLOT_NAME[x]).join('، ')}).` };
       const items = own.map(x => { const c = ctx.cell(a, x); return { s: x, c: c.c, t: c.t, b: '', s2: '', t2: '' }; });
@@ -1424,7 +1426,8 @@
       const own = full ? cells : cells.filter(x => slots.includes(x));
       if (!own.length) return { err: `${nm(a)} ما عنده حصص تحتاج تأمين في هذا اليوم.` };
       state.absent[a] = [...new Set([...(state.absent[a] || []), ...own])];
-      state.swaps = state.swaps.filter(sw => sw.a !== a);
+      // الغياب الجزئي ما يلغي تبديلاته في الحصص اللي هو موجود فيها
+      state.swaps = state.swaps.filter(sw => sw.a !== a || (!full && !sw.items.some(i => state.absent[a].includes(i.s))));
       afterChange(); commit();
       const rows = state.rows.filter(r => r.absent === a);
       return { n: rows.length, covered: rows.filter(r => r.sub).length };
