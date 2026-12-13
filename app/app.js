@@ -252,6 +252,13 @@
           <div><small>تدخل بدل ${esc(d.absentName)}</small><b>الحصة ${esc(d.slotName)}</b> <span class="code sm">${code(d.c)}</span> <span class="tm s">${esc(d.time)}</span></div>
           <div class="arr">⇅</div>
           <div><small>ويدخل عنك</small><b>حصتك ${esc(d.s2Name || '')}</b> <span class="tm s">${esc(d.s2Time || '')}</span></div></div>`;
+      // حلقة من تبديل متسلسل: نعرض للمعلم كل تغييراته في اليوم (ممكن أكثر من حلقة)
+      // البطاقة تبيّن حصتين (حصته ↔ حصة زميله)، والصندوق يبيّن بس التغييرات الثانية عنده في نفس السلسلة
+      if (d.chain) {
+        const shown = [d.slotName, d.s2Name].filter(Boolean).map(n => `الحصة ${String(n).replace(/^الحصة\s*/, '')}:`);
+        const extra = ((d.chain.per || {})[ME] || []).filter(x => !shown.some(p => x.startsWith(p)));
+        body += `<div class="chain-box"><b>🔗 تبديل متسلسل لـ ${esc(short(d.chain.rootName || ''))} (${esc(String(d.chain.n))} تحريكات)</b>${extra.length ? `<small>وكمان عندك:</small>${extra.map(x => `<span>• ${esc(x)}</span>`).join('')}` : ''}</div>`;
+      }
     } else {
       body = `${when}<div class="per">الحصة ${esc(d.slotName)}</div><span class="tm">${esc(d.time)}</span>
         <div class="cls"><span class="code">${code(d.c)}</span>${d.label && d.label !== 'حصة' ? `<span class="sub">${esc(d.label)}</span>` : ''}</div>`;
@@ -494,8 +501,12 @@
         ? { ok: true, txt: `حصتك ${per(d.slotName)}${d.c ? ' (' + d.c + ')' : ''} يدخلها ${d.toName}، وتدخل أنت حصته ${per(d.s2Name) || d.s2}${d.s2Time ? ' (' + d.s2Time + ')' : ''}${d.status === 'pending' ? ' — بانتظار استلامه' : ''}` }
         : { ok: false, txt: `حصتك ${per(d.slotName)}: التبديل ما تم — راجع الإدارة` })] : (q.result || []);
       const res = q.status === 'approved' && lines.length ? `<div class="s rq-res">${lines.map(x => `<span class="${x.ok ? '' : 'rq-warn'}">${x.ok ? (q.type === 'absreq' ? '✓' : '⇄') : '⚠'} ${esc(x.txt)}</span>`).join('<br>')}</div>` : '';
-      return `<div class="item rq rq-${st[0]}"><span class="dot ${st[0] === 'bad' ? 'bad' : ''}"></span><div class="grow"><div class="t">${q.type === 'absreq' ? 'طلب تأمين حصص (غياب بعذر رسمي)' : 'طلب تبديل'} — ${esc(reqDay(q))}</div>
-        <div class="s">الحصص: ${q.full ? 'اليوم كامل' : q.slots.map(k => perName(k) + (q.cls && q.cls[k] ? ` (${code(q.cls[k])})` : '') + (q.want && q.want[k] ? ` ← بدالها ${perName(q.want[k])}` : '')).join('، ')} · ${q.type === 'absreq' ? 'العذر: ' + esc(q.kindTxt || '') + (q.reason ? ' — ' + esc(q.reason) : '') : 'السبب: ' + esc(q.reason)}</div>${res}${q.adminNote ? `<div class="s rq-note">الإدارة: ${esc(q.adminNote)}</div>` : ''}</div>
+      // التبديل المتسلسل: جدولي بعد السلسلة (من أي تكليف فيها)
+      const chs = q.type === 'req' && q.status === 'approved' ? [...swapsOut, ...mine].filter(d => d.date === q.date && d.chain && d.chain.root === ME && d.status !== 'cancelled') : [];
+      const myLines = [...new Set(chs.flatMap(d => (d.chain.per || {})[ME] || []))];
+      const chainBox = myLines.length ? `<div class="s rq-chain"><b>🔗 تبديل متسلسل (${chs[0].chain.n} تحريكات بين الزملاء) — جدولك بعده:</b>${myLines.map(x => `<span>• ${esc(x)}</span>`).join('')}</div>` : '';
+      return `<div class="item rq rq-${st[0]}"><span class="dot ${st[0] === 'bad' ? 'bad' : ''}"></span><div class="grow"><div class="t">${q.type === 'absreq' ? 'طلب تأمين حصص (غياب بعذر رسمي)' : q.self ? '🔁 طلب قلب حصتين' : 'طلب تبديل'} — ${esc(reqDay(q))}</div>
+        <div class="s">الحصص: ${q.full ? 'اليوم كامل' : q.slots.map(k => perName(k) + (q.cls && q.cls[k] ? ` (${code(q.cls[k])})` : '') + (q.want && q.want[k] ? ` ← بدالها ${perName(q.want[k])}` : '')).join('، ')} · ${q.type === 'absreq' ? 'العذر: ' + esc(q.kindTxt || '') + (q.reason ? ' — ' + esc(q.reason) : '') : 'السبب: ' + esc(q.reason)}</div>${chainBox || res}${q.adminNote ? `<div class="s rq-note">الإدارة: ${esc(q.adminNote)}</div>` : ''}</div>
         <div class="side"><span class="tag ${st[0] === 'ok' ? 'ok' : ''}">${st[1]}</span>${q.status === 'pending' ? `<button class="mini" data-rq-cancel="${q.id}">إلغاء الطلب</button>` : ''}</div></div>`;
     }).join('');
   }
@@ -504,21 +515,26 @@
     const tm = new Date(); tm.setDate(tm.getDate() + 1);
     const def = tm.getDay() === 5 ? isoOf(new Date(tm.getTime() + 2 * 864e5)) : tm.getDay() === 6 ? isoOf(new Date(tm.getTime() + 864e5)) : isoOf(tm);
     const picked = new Set(), want = {};
+    let kind = 'mate', order = []; // order: ترتيب ضغط الحصص في «أقلب حصتين» (أقصى حصتين)
+    const SUM = { mate: 'اختر اليوم والحصص اللي تبي تبدّلها. الإدارة ترتّب لك زميلًا يدرّس <b>نفس الصف</b>: يدخل حصتك، وتدخل أنت حصته في وقت ثاني من نفس اليوم.', self: 'اختر <b>حصتين من حصصك</b> في نفس اليوم: صف الأولى يصير وقت الثانية، وصف الثانية يصير وقت الأولى — حتى لو الصفين من مرحلتين. الإدارة ترتّبها مع زملائك وتوافق.' };
     const v = await sheet(`<div class="sh-ic">⇄</div><h3>طلب تبديل حصة</h3>
-      <p class="sh-sum">اختر اليوم والحصص اللي تبي تبدّلها. الإدارة ترتّب لك زميلًا يدرّس <b>نفس الصف</b>: يدخل حصتك، وتدخل أنت حصته في وقت ثاني من نفس اليوم.</p>
+      <div class="rq-kind" id="rqKind" role="group" aria-label="نوع الطلب"><button type="button" data-k="mate" class="on" aria-pressed="true"><b>⇄ مع زميل</b><small>زميل يدخل حصتك</small></button><button type="button" data-k="self" aria-pressed="false"><b>🔁 أقلب حصتين عندي</b><small>صف ← وقت حصة ثانية</small></button></div>
+      <p class="sh-sum" id="rqSum">${SUM.mate}</p>
       <p class="lbl">اليوم <span class="req">*</span></p><input type="date" id="rqDate" class="rq-in" min="${TODAY}" value="${def}"><p class="rq-sel" id="rqDay"></p>
-      <p class="lbl">حصصك في هذا اليوم <span class="req">*</span> <small class="muted">— اضغط الحصة اللي تبي تبدّلها</small></p><div class="rq-per" id="rqPer"></div>
+      <p class="lbl" id="rqPerLbl">حصصك في هذا اليوم <span class="req">*</span> <small class="muted">— اضغط الحصة اللي تبي تبدّلها</small></p><div class="rq-per" id="rqPer"></div>
       <p class="rq-sel" id="rqSel">ما اخترت حصة بعد</p>
+      <div id="rqSelf" class="rq-self" hidden></div>
       <div id="rqWant" class="rq-want"></div>
       <p class="lbl">السبب <span class="req">*</span></p><textarea id="rqWhy" rows="2" placeholder="مثال: موعد رسمي، ظرف عائلي…"></textarea>
-      <p class="lbl">زميل تقترحه <small class="muted">(اختياري)</small></p><input id="rqWho" class="rq-in" placeholder="اسم الزميل إن اتفقت معه">
+      <div id="rqWhoWrap"><p class="lbl">زميل تقترحه <small class="muted">(اختياري)</small></p><input id="rqWho" class="rq-in" placeholder="اسم الزميل إن اتفقت معه"></div>
       <p class="err" id="rqErr"></p>
       <div class="sheet-btns"><button class="b-ok" data-x="go">إرسال الطلب للإدارة</button><button class="b-ghost" data-x="close">رجوع</button></div>`, {
       go: () => {
         const date = $('#rqDate').value, reason = $('#rqWhy').value.trim();
-        const err = !date || date < TODAY ? 'اختر يومًا من اليوم فما بعد.' : !picked.size ? 'اختر حصة وحدة على الأقل.' : reason.length < 3 ? 'اكتب سبب الطلب.' : '';
+        const err = !date || date < TODAY ? 'اختر يومًا من اليوم فما بعد.' : kind === 'self' && picked.size !== 2 ? 'اختر حصتين بالضبط من حصصك.' : !picked.size ? 'اختر حصة وحدة على الأقل.' : reason.length < 3 ? 'اكتب سبب الطلب.' : '';
         if (err) { $('#rqErr').textContent = err; buzz(30); return false; }
         const cls = {}; $('#rqPer').querySelectorAll('[data-p][data-c]').forEach(x => { if (picked.has(x.dataset.p)) cls[x.dataset.p] = x.dataset.c; });
+        if (kind === 'self') { const [p1, p2] = [...picked].sort(); return { date, reason, slots: [p1, p2], cls, prefer: '', want: { [p1]: p2, [p2]: p1 }, self: true }; }
         const w = {}; [...picked].forEach(k => { if (want[k]) w[k] = want[k]; });
         return { date, reason, slots: [...picked].sort(), cls, prefer: $('#rqWho').value.trim(), want: w };
       }
@@ -541,6 +557,15 @@
       const freeDay = v => { if (!v || !myT) return []; const [y, m, dd] = v.split('-').map(Number); const wd = new Date(y, m - 1, dd).getDay(); if (wd > 4) return []; return Object.keys(PER).filter(k => !myT.cells[wd + '-' + k]); };
       const paint = () => {
         $('#rqPer').querySelectorAll('[data-p]').forEach(x => { const on = picked.has(x.dataset.p); x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); });
+        if (kind === 'self') {
+          $('#rqWant').innerHTML = '';
+          const ps = [...picked].sort(), cl = k => { const el = $('#rqPer').querySelector(`[data-p="${k}"]`); return el && el.dataset.c ? el.dataset.c : ''; };
+          $('#rqSel').innerHTML = ps.length === 2 ? 'تمام ✓ — هذا اللي بيصير:' : ps.length === 1 ? `اخترت ${perName(ps[0])} — اختر الحصة الثانية` : 'اضغط حصتين من حصصك';
+          $('#rqSelf').hidden = ps.length !== 2;
+          if (ps.length === 2) $('#rqSelf').innerHTML = `<div class="sf-row"><span class="code sm">${code(cl(ps[0]))}</span><span class="sf-from">${perName(ps[0])}</span><span class="sf-arr">←</span><b>تصير ${perName(ps[1])}</b></div><div class="sf-row"><span class="code sm">${code(cl(ps[1]))}</span><span class="sf-from">${perName(ps[1])}</span><span class="sf-arr">←</span><b>تصير ${perName(ps[0])}</b></div><p class="rq-hint">الإدارة تبادل مع زملائك اللي يدرّسون نفس الصفين، وإذا ما فيه تبديل مباشر ممكن ترتّبها بتبديل متسلسل. يوصلك الرد على جوالك.</p>`;
+          return;
+        }
+        $('#rqSelf').hidden = true;
         const l = [...picked].sort().map(perName);
         $('#rqSel').innerHTML = l.length ? `اخترت ${l.length === 1 ? 'حصة' : l.length === 2 ? 'حصتين' : l.length + ' حصص'}: <b>${l.join('، ')}</b>` : 'ما اخترت حصة بعد';
         const fr = freeDay($('#rqDate').value);
@@ -563,14 +588,25 @@
         const t = Date.now(); if (b.dataset.p === lastP && t - lastT < 350) return; // ضغطة مكررة من اللمس
         lastT = t; lastP = b.dataset.p;
         SND('tap'); buzz(8);
-        picked.has(b.dataset.p) ? picked.delete(b.dataset.p) : picked.add(b.dataset.p);
+        const k = b.dataset.p;
+        if (picked.has(k)) { picked.delete(k); order = order.filter(x => x !== k); }
+        else { picked.add(k); order.push(k); if (kind === 'self' && order.length > 2) picked.delete(order.shift()); }
         b.blur(); paint(); $('#rqErr').textContent = '';
+      };
+      $('#rqKind').onclick = e => {
+        const b = e.target.closest('[data-k]'); if (!b || b.dataset.k === kind) return; e.preventDefault(); SND('tap');
+        kind = b.dataset.k; picked.clear(); order = []; Object.keys(want).forEach(k => delete want[k]);
+        $('#rqKind').querySelectorAll('[data-k]').forEach(x => { x.classList.toggle('on', x.dataset.k === kind); x.setAttribute('aria-pressed', x.dataset.k === kind); });
+        $('#rqSum').innerHTML = SUM[kind];
+        $('#rqPerLbl').innerHTML = kind === 'self' ? 'حصصك في هذا اليوم <span class="req">*</span> <small class="muted">— اضغط حصتين</small>' : 'حصصك في هذا اليوم <span class="req">*</span> <small class="muted">— اضغط الحصة اللي تبي تبدّلها</small>';
+        $('#rqWhoWrap').hidden = kind === 'self';
+        paint(); $('#rqErr').textContent = '';
       };
       drawPer();
     });
     if (!v) return;
     await S.add('msgs', { type: 'req', tid: ME, name: me.name, from: 'teacher', ...v, status: 'pending', at: now(), readA: false, readT: true });
-    SND('send'); buzz(20); toast('انرسل طلبك للمدير المساعد');
+    SND('send'); buzz(20); toast(v.self ? 'انرسل طلب قلب الحصتين للمدير المساعد' : 'انرسل طلبك للمدير المساعد');
   });
   // ---------- طلب تأمين حصص: غياب بعذر رسمي (قبل بيوم أو أكثر) ----------
   const ABS_KINDS = ['موعد طبي رسمي', 'إجازة مرضية', 'مهمة عمل رسمية', 'دورة أو ورشة تدريبية', 'ظرف عائلي طارئ', 'إجازة رسمية معتمدة', 'عذر رسمي آخر'];

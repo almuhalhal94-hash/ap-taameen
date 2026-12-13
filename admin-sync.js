@@ -47,10 +47,13 @@
       for (const it of sw.items) {
         if (!it.b || absS.includes(it.s)) continue; // الغياب الجزئي: التبديل يمشي في الحصص اللي هو موجود فيها
         const sp = A.slotPlain(it.s, it.c), sp2 = A.slotPlain(it.s2, it.c);
-        const backups = A.swapRanked(sw, it).filter(o => o.b !== it.b).slice(0, 8).map(o => { const p = A.slotPlain(o.s2, it.c); return { ...o, s2Name: p.name, s2Time: p.time }; });
+        // قلب حصتين: الاحتياط لازم يكون بنفس الحصة المقلوبة، وإلا ينخرب القلب لو اعتذر الأول
+        const backups = A.swapRanked(sw, it).filter(o => o.b !== it.b && (!it.flip || o.s2 === it.s2)).slice(0, 8).map(o => { const p = A.slotPlain(o.s2, it.c); return { ...o, s2Name: p.name, s2Time: p.time }; });
+        // التبديل المتسلسل: كل حلقة تحمل السلسلة كاملة + جدول كل معلم بعدها (يطلع له في البطاقة)
+        const chain = it.chain ? A.chainInfo(it.chain) : null;
         list.push({
           id: `${iso}_swap_${sw.a}_${it.s}`,
-          info: { date: iso, day, kind: 'swap', absent: sw.a, absentName: tName(sw.a), slot: it.s, slotName: sp.name, time: sp.time, c: it.c || '', label: it.t || '', s2: it.s2, s2Name: sp2.name, s2Time: sp2.time, t2: it.t2 || '' },
+          info: { date: iso, day, kind: 'swap', absent: sw.a, absentName: tName(sw.a), slot: it.s, slotName: sp.name, time: sp.time, c: it.c || '', label: it.t || '', s2: it.s2, s2Name: sp2.name, s2Time: sp2.time, t2: it.t2 || '', ...(chain ? { chain } : {}), ...(sw.reorder ? { self: true } : {}) },
           to: it.b, emg: '', backups, sups: sups(it.c, it.s)
         });
       }
@@ -85,6 +88,34 @@
     return n;
   }
 
+  // جدول كل معلم في التبديلات المتسلسلة لهذا اليوم: {tid: [سطور]}
+  function chainPer(list) {
+    const out = {}, done = new Set();
+    list.forEach(d => { const c = d.chain; if (!c || done.has(c.id)) return; done.add(c.id); Object.entries(c.per || {}).forEach(([t, l]) => { out[t] = [...(out[t] || []), ...l]; }); });
+    return out;
+  }
+  const hashOf = str => { let h = 0; for (const ch of str) h = (h * 31 + ch.charCodeAt(0)) | 0; return (h >>> 0).toString(36); };
+  // قاعدة أ. طلال: أي تغيير في تبديل يوصل لكل معلم متأثر إشعار جديد. اللي جاه تكليف جديد أو إلغاء يوصله إشعار الحارس أصلًا،
+  // والباقي (صاحب الطلب، أو معلم تغيّرت حلقته بدون ما يتغير تكليفه) نرسل له رسالة من الإدارة فيها جدوله بعد التغيير
+  async function notifyChains(iso, before, want) {
+    const oldPer = chainPer(before.filter(d => d.status !== 'cancelled')), newPer = chainPer(want.map(w => w.info));
+    const pushed = new Set();
+    want.forEach(w => { const cur = before.find(d => d.id === w.id); if (w.to && (!cur || cur.status === 'cancelled' || cur.to !== w.to || (cur.s2 || '') !== (w.info.s2 || ''))) pushed.add(w.to); });
+    const ids = new Set(want.map(w => w.id));
+    before.forEach(d => { if (d.to && d.status !== 'cancelled' && !ids.has(d.id)) pushed.add(d.to); });
+    const day = A.weekdayName(iso) + ' ' + A.fmtG(iso);
+    const roots = new Set(before.filter(d => d.chain).map(d => d.chain.root));
+    for (const t of new Set([...Object.keys(oldPer), ...Object.keys(newPer)])) {
+      const o = JSON.stringify(oldPer[t] || []), n = JSON.stringify(newPer[t] || []);
+      if (o === n || pushed.has(t)) continue;
+      const text = newPer[t] && newPer[t].length
+        ? `🔗 تبديل متسلسل — ${day}${oldPer[t] ? ' (تحديث)' : ''}:\n${newPer[t].map(x => '• ' + x).join('\n')}`
+        : roots.has(t) ? `🔗 انلغى التبديل المتسلسل لطلبك يوم ${day} (زميل في السلسلة ما يقدر). الإدارة بترتّب حصتك من جديد، وافتح التطبيق تشوف آخر ترتيب.`
+        : `🔗 انلغى التبديل المتسلسل يوم ${day}، وحصصك رجعت مثل جدولك الأصلي.`;
+      await S.set('msgs/ch_' + iso + '_' + t + '_' + hashOf(text), { tid: t, name: tName(t), from: 'admin', auto: 'chain', text, at: now(), readA: true, readT: false }).catch(() => { });
+    }
+  }
+
   let busy = false, again = false, NUDGE = false;
   const sentDays = () => (A.settings.sentDays = A.settings.sentDays || {});
   async function publish(manual, nudge = true) {
@@ -99,6 +130,7 @@
       const sigP = d => JSON.stringify([d.to || '', d.emg || '', d.status || '', (d.refused || []).length, (d.log || []).length]);
       const seen = new Map(docs.filter(d => d.date === iso).map(d => [d.id, sigP(d)]));
       let skipped = 0;
+      const before = docs.filter(d => d.date === iso).map(d => ({ ...d }));
       const fresh = (cur, id) => !cur || !seen.has(id) || seen.get(id) === sigP(cur);
       for (const w of want) await S.tx('assign/' + w.id, cur => { if (!fresh(cur, w.id)) { skipped++; return null; } return merged(cur, w); });
       NUDGE = false;
@@ -109,6 +141,7 @@
       if (foreign.length && !manual) A.toast(`فيه ${foreign.length} تكليف من جهاز ثاني ما انلغى — راجعها`);
       for (const d of gone) if (!d.dev || d.dev === DEV || okForeign) await S.tx('assign/' + d.id, cur => { if (!cur || !fresh(cur, d.id)) { if (cur) skipped++; return null; } return { ...cur, status: 'cancelled', updatedAt: now(), dev: DEV }; });
       if (skipped) A.toast(`${skipped} تكليف تغيّر أثناء الإرسال فتركناه مثل ما هو — راجع القائمة`);
+      await notifyChains(iso, before, want);
       if (!sentDays()[iso]) { sentDays()[iso] = true; A.saveSettings(); }
       if (manual) A.toast(`✓ تم الإرسال لـ ${new Set(want.map(w => w.to).filter(Boolean)).size} معلم — يطلع لهم في التطبيق الحين`);
     } catch (e) { console.warn(e); A.toast('تعذّر الإرسال — تأكد من الاتصال'); }
@@ -464,12 +497,13 @@
     const ST = { pending: ['act', '⏳ بانتظار قرارك'], approved: ['ok', ab ? '✓ اعتُمد وسُجّل الغياب' : '✓ تمت الموافقة'], declined: ['none', '✕ ما اعتُمد'] };
     const st = ST[q.status] || ST.pending;
     const res = (q.result || []).map(x => `<div class="rnote ${x.ok ? '' : 'adm'}">${x.ok ? (ab ? '✓' : '⇄') : '⚠'} ${esc(x.txt)}</div>`).join('');
-    const per = q.full ? 'اليوم كامل' : q.slots.map(k => PER(k) + (q.cls && q.cls[k] ? ` (${code(q.cls[k])})` : '') + (q.want && q.want[k] ? ` ← يبي يدخل بدالها ${PER(q.want[k])}` : '')).join('، ');
+    const per = q.self && q.slots.length === 2 ? `صف ${code((q.cls || {})[q.slots[0]] || '')} من ${PER(q.slots[0])} إلى ${PER(q.slots[1])}، وصف ${code((q.cls || {})[q.slots[1]] || '')} من ${PER(q.slots[1])} إلى ${PER(q.slots[0])}`
+      : q.full ? 'اليوم كامل' : q.slots.map(k => PER(k) + (q.cls && q.cls[k] ? ` (${code(q.cls[k])})` : '') + (q.want && q.want[k] ? ` ← يبي يدخل بدالها ${PER(q.want[k])}` : '')).join('، ');
     const btns = q.status !== 'pending' ? '' : ab
       ? `<div class="btn-row" style="margin-top:8px"><button class="btn sm primary" data-ab-ok="${q.id}">✓ اعتماد وتوزيع حصصه</button><button class="btn sm" data-rq-no="${q.id}">اعتذار عن الطلب</button></div>`
       : `<div class="btn-row" style="margin-top:8px"><button class="btn sm primary" data-rq-auto="${q.id}">⚡ تبديل تلقائي</button><button class="btn sm" data-rq-manual="${q.id}">✋ أرتبه بنفسي</button><button class="btn sm" data-rq-no="${q.id}">اعتذار عن الطلب</button></div>`;
     const urgent = q.date === todayISO() ? ' <span class="urg">🔴 اليوم — طارئ</span>' : '';
-    const head = (ab ? `طلب تأمين حصص (غياب بعذر رسمي) من ${esc(q.name)}` : `طلب تبديل من ${esc(q.name)}`) + urgent;
+    const head = (ab ? `طلب تأمين حصص (غياب بعذر رسمي) من ${esc(q.name)}` : q.self ? `🔁 طلب قلب حصتين من ${esc(q.name)}` : `طلب تبديل من ${esc(q.name)}`) + urgent;
     const why = ab ? `العذر: <b>${esc(q.kindTxt || '')}</b>${q.reason ? ` — «${esc(q.reason)}»` : ''} · تعهّد بتقديم الإثبات` : `السبب: «${esc(q.reason)}»${q.prefer ? ` · الزميل المقترح: <b>${esc(q.prefer)}</b>` : ''}`;
     return `<div class="resp v-${st[0]} ${ab ? 'is-abs' : ''}"><div class="vstate">${st[1]} — ${head}</div>
       <div class="rw"><b>${when}</b> · الحصص: <b>${per}</b></div>
@@ -500,7 +534,7 @@
     refreshBar();
     const sw = r.result.filter(x => x.ok && !x.cover).length, cv = r.result.filter(x => x.cover).length;
     if (r.uncovered && r.uncovered.length) await A.ask(`⚠️ انتبه: ${r.uncovered.join('، ')} لـ ${q.name} ما تيسّر لها تبديل ولا مؤمّن متاح.\n\nرتّبها بنفسك من «التأمين» (اختر مؤمّن أو «الإدارة»)، وإلا يظل الصف بدون أحد.`, 'حسنًا');
-    else A.toast(cv ? `تبدّل ${sw} وتأمّن ${cv} — وصل الرد لـ ${q.name}` : `تم التبديل ووصل الرد لـ ${q.name}`);
+    else A.toast((r.chained ? `🔗 تبديل متسلسل (${r.chained} تحريكات) — ` : '') + (cv ? `تبدّل ${sw} وتأمّن ${cv} — وصل الرد لـ ${q.name}` : `تم التبديل ووصل الرد لـ ${q.name}`) + (r.chained ? '. أرسل للمعلمين عشان يوصل كل اللي في السلسلة' : ''));
   }
   async function reqManual(id) {
     const q = reqs.find(x => x.id === id); if (!q) return;

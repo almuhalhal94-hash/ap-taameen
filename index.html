@@ -120,6 +120,9 @@
           </div>
           <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="btnSwap" disabled>سجّل الطلب</button></div>
           <div class="mode-row"><span>اختيار البديل:</span><div class="mode-seg" role="group" aria-label="طريقة التوزيع"><button data-key="swapMode" data-mode="auto">⚡ تلقائي</button><button data-key="swapMode" data-mode="manual">✋ أختار بنفسي</button></div></div><p class="hint mode-note" id="swapModeNote"></p>
+          <div class="mode-row"><span>🔗 التبديل المتسلسل:</span><div class="mode-seg" role="group" aria-label="التبديل المتسلسل"><button data-key="chainMode" data-mode="off">⛔ موقوف</button><button data-key="chainMode" data-mode="manual">✋ أختاره بنفسي</button><button data-key="chainMode" data-mode="auto">⚡ تلقائي قبل التأمين</button></div>
+            <label class="ch-max">حد التحريكات <select id="setChainMax"><option value="2">٢</option><option value="3">٣</option><option value="4">٤</option></select></label></div>
+          <p class="hint mode-note">لما ما يكون فيه زميل فاضي لتبديل مباشر، يدوّر النظام على سلسلة تبديلات قصيرة (زميل يتبادل مع زميل…) من الحصص الفاضية فعلًا في الجدول، لين توصل الحصة للوقت المطلوب. كل معلم في السلسلة يوصله إشعار بتغييره.</p>
         </div>
         <div class="actions" id="swapBar" hidden>
           <button class="btn send" data-send-now>📲 إرسال للمعلمين</button>

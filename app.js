@@ -386,16 +386,21 @@
     const d = D();
     const ov = new Map();   // "tid|slot" -> cell أو null
     const out = new Map();  // tid -> [فترات] خارج المدرسة (استئذان)
+    // على مرحلتين: نشيل كل الحصص المتحركة أول، وبعدين نحط الداخلة — عشان «قلب حصتين» والتبديل المتسلسل
+    // ما يمسح بعضه (لو تبديل حط حصة في خانة وتبديل ثاني شال الحصة الأصلية من نفس الخانة)
+    const skip = it => skipItem && (skipItem instanceof Set ? skipItem.has(it) : it === skipItem);
+    const rem = [], add = [];
     for (const sw of st.swaps) {
-      out.set(sw.a, [...(out.get(sw.a) || []), ...winsOf(sw)]);
+      const w = winsOf(sw);
+      if (w.length) out.set(sw.a, [...(out.get(sw.a) || []), ...w]);
       for (const it of sw.items) {
-        if (it === skipItem || !it.b) continue;
-        ov.set(`${sw.a}|${it.s}`, null);
-        ov.set(`${sw.a}|${it.s2}`, { c: it.c, t: it.t, swap: true });
-        ov.set(`${it.b}|${it.s2}`, null);
-        ov.set(`${it.b}|${it.s}`, { c: it.c, t: it.t2, swap: true });
+        if (skip(it) || !it.b) continue;
+        rem.push(`${sw.a}|${it.s}`, `${it.b}|${it.s2}`);
+        add.push([`${sw.a}|${it.s2}`, { c: it.c, t: it.t, swap: true }], [`${it.b}|${it.s}`, { c: it.c, t: it.t2, swap: true }]);
       }
     }
+    rem.forEach(k => ov.set(k, null));
+    add.forEach(([k, v]) => ov.set(k, v));
     const cell = (tid, s) => { const k = `${tid}|${s}`; return ov.has(k) ? ov.get(k) : byId[tid].cells[`${d}-${s}`] || null; };
     const isOutIv = (tid, iv) => (out.get(tid) || []).some(w => overlap(w, iv));
     // مشغول إذا عنده أي شي يتداخل وقته مع هالفترة
@@ -430,7 +435,9 @@
     return ivs.length ? [Math.min(...ivs.map(x => x[0])), Math.max(...ivs.map(x => x[1]))] : [0, 0];
   }
   // فترات الخروج: «حصص محددة» من الإدارة = المعلم موجود، بس حصصه المختارة بس هي اللي يتركها
-  const winsOf = sw => sw.mode === 'pick' && sw.stay ? (sw.items || []).map(it => ivOf(it.s, it.c)) : [winOf(sw)];
+  // حلقات التبديل المتسلسل (mode 'chain'): المعلم باقي بالمدرسة وما له وقت خروج
+  // قلب حصتين: المعلم باقي، ما يطلع إلا في الحصص اللي مو داخلة في القلب (لو اختار حصة إضافية «أي حصة تناسب»)
+  const winsOf = sw => sw.mode === 'chain' ? [] : sw.reorder ? (sw.items.some(i => i.flip) ? sw.items.filter(i => !i.flip).map(it => ivOf(it.s, it.c)) : []) : sw.mode === 'pick' && sw.stay ? (sw.items || []).map(it => ivOf(it.s, it.c)) : [winOf(sw)];
   const dayCells = (ctx, tid) => SLOT_ORDER.map(s => ({ s, cell: ctx.cell(tid, s) })).filter(x => x.cell);
   const taughtToday = (ctx, tid) => { const ab = state.absent[tid] || []; return dayCells(ctx, tid).filter(x => !NON_TEACHING.has(x.cell.t) && !ab.includes(x.s)).length; };
   const coverable = cell => !NON_TEACHING.has(cell.t) || (cell.t === 'مراقبة' && db.settings.coverBreak);
@@ -462,7 +469,7 @@
       for (const r of h.rows || []) if (r.sub && !isE(r.sub)) { cnt[r.sub] = (cnt[r.sub] || 0) + 1; if (!last[r.sub] || iso > last[r.sub]) last[r.sub] = iso; }
       for (const tid of Object.keys(h.absent || {})) abs[tid] = (abs[tid] || 0) + 1;
       for (const sw of h.swaps || []) {
-        swA[sw.a] = (swA[sw.a] || 0) + 1;
+        if (sw.mode !== 'chain') swA[sw.a] = (swA[sw.a] || 0) + 1;
         for (const it of sw.items) if (it.b) swB[it.b] = (swB[it.b] || 0) + 1;
       }
     }
@@ -471,15 +478,26 @@
 
   // ---------------- التبديل ----------------
   // خيارات التبديل لحصة المعلم a في الحصة s: زميل يدرّس نفس الصف في نفس اليوم
+  // قلب حصتين: الحصة المقلوبة لازم تروح لوقت الحصة الثانية بالضبط
+  const flipTo = (sw, it) => { if (!it.flip) return ''; const o = sw.items.find(x => x !== it && x.flip); return o ? o.s : ''; };
   function swapOptions(sw, it, hist) {
+    const ft = flipTo(sw, it);
+    if (ft) return swapOptionsAll(sw, it, hist).filter(o => o.s2 === ft);
+    return swapOptionsAll(sw, it, hist);
+  }
+  function swapOptionsAll(sw, it, hist) {
     const ctx = context(state, it);
     const a = sw.a;
     const covering = new Set(state.rows.map(r => r.sub).filter(Boolean));
+    const myOut = state.swaps.filter(x => x !== sw && x.a === a).flatMap(winsOf);
+    // حصة أصلية انشالت بتبديل ثاني معتمد: وقتها محجوز لذاك التبديل (ما نعطيه لتبديل جديد فيخرب القديم)
+    const held = (tid, iv) => SLOT_ORDER.some(x => { const o = byId[tid].cells[`${ctx.d}-${x}`]; if (!o || isMeeting(o) || (tid === a && sw.items.some(i => i.s === x))) return false; const cur = ctx.cell(tid, x); return (!cur || cur.swap) && overlap(ivOf(x, o.c), iv); });
+    const myCov = state.rows.filter(r => r.sub === a && !(r.absent === a && r.slot === it.s)).map(r => ivOf(r.slot, r.c));
     const opts = [];
     for (const b of T) {
       const ivS = ivOf(it.s, it.c);
       if (b.id === a || !presentOn(b, ctx.d) || ctx.absAt(b.id, ivS)) continue;
-      if (ctx.busyIvSwap(b.id, ivS) || ctx.isOutIv(b.id, ivS)) continue; // البديل لازم يكون فاضي وقت حصة صاحب الطلب (الاجتماع العادي ما يمنع)
+      if (ctx.busyIvSwap(b.id, ivS) || ctx.isOutIv(b.id, ivS) || held(b.id, ivS)) continue; // البديل لازم يكون فاضي وقت حصة صاحب الطلب (الاجتماع العادي ما يمنع)
       const meetB = ctx.meetIv(b.id, ivS);
       for (const s2 of TEACH_SLOTS) {
         if (s2 === it.s) continue;
@@ -491,7 +509,11 @@
         // الحصص اللي صاحب الطلب داخلها أصلًا بتبديل ثاني في نفس اليوم — ما ينعطى فيها شي ثاني
         if (state.swaps.some(x => x !== sw && x.a === a && x.items.some(i => i.b && i.s2 === s2))) continue;
         if (!sw.reorder && winsOf(sw).some(w => overlap(iv2, w))) continue;          // صاحب الطلب برا المدرسة وقتها
-        if ((ctx.busyIvSwap(a, iv2) && !(vac && vac.has(s2))) || ctx.isOutIv(b.id, iv2) || ctx.absAt(b.id, iv2) || ctx.absAt(a, iv2)) continue; // صاحب الطلب فاضي وقتها (الاجتماع ما يمنع)
+        // قلب حصتين: الحصة الثانية عنده بتفضى، بس أي شي ثاني يتداخل وقته (مثل مراقبة الفسحة مع الحصة الثالثة) يمنع
+        const busyA = vac ? SLOT_ORDER.some(x => { if (vac.has(x)) return false; const c = ctx.cell(a, x); return c && !isMeeting(c) && overlap(ivOf(x, c.c), iv2); }) : ctx.busyIvSwap(a, iv2);
+        if (busyA || ctx.isOutIv(b.id, iv2) || ctx.absAt(b.id, iv2) || ctx.absAt(a, iv2)) continue; // صاحب الطلب فاضي وقتها (الاجتماع ما يمنع)
+        if (myCov.some(x => overlap(x, iv2))) continue; // صاحب الطلب عنده تأمين وقتها
+        if (myOut.some(w => overlap(w, iv2)) || held(a, iv2)) continue; // صاحب الطلب طالع وقتها بطلب ثاني
         // اللي ما عنده اجتماع يتقدّم على اللي عنده اجتماع
         const meet = meetB || ctx.meetIv(a, iv2);
         opts.push({ b: b.id, s2, t2: bc.t, meet, covering: covering.has(b.id), key: [covering.has(b.id) ? 1 : 0, meet ? 1 : 0, hist.swB[b.id] || 0, Math.abs(slotIdx(s2) - slotIdx(it.s)), b.teaching] });
@@ -525,10 +547,163 @@
       return `الحصة ${SLOT_NAME[s2]} مع ${bn}: ${why.join('، ') || 'ما ينفع'}`;
     });
   }
+  // ---------------- التبديل المتسلسل (قرار أ. طلال 13 ديسمبر) ----------------
+  // لما ما فيه تبديل مباشر: سلسلة تبديلات (2–4) كل وحدة بين معلمين يدرّسون نفس الصف، والنتيجة النهائية
+  // لازم تكون صحيحة من الجدول: ما أحد عنده حصتين بنفس الوقت، ولا أحد ياخذ حصة وهو غايب أو مستأذن أو عنده مراقبة أو تأمين.
+  // الاجتماع ما يمنع (تنبيه بس). الحركة الوحدة = {u,s,v,s2,c}: u يعطي صفه c في الحصة s لـ v، وياخذ حصة v لنفس الصف في s2.
+  const chainMode = () => db.settings.chainMode || 'manual'; // الافتراضي: يدوي (زر بحث للمدير المساعد)
+  const chainMax = () => Math.min(4, Math.max(2, +db.settings.chainMax || 4));
+  const chainItems = cid => state.swaps.flatMap(x => x.items.filter(i => i.chain === cid));
+  // أساس البحث: الجدول الفعلي بدون السلسلة القديمة لهذي الحصة وبدون الحصص اللي نبي نحركها
+  function chainBase(sw, items, ignoreOwn) {
+    const cids = new Set(items.map(i => i.chain).filter(Boolean));
+    const skip = new Set(items);
+    state.swaps.forEach(x => x.items.forEach(i => { if (i.chain && cids.has(i.chain)) skip.add(i); }));
+    // قلب حصتين: المعلم ما يطلع، فوقت طلبه ما يعتبر خروج
+    const ctx = context(ignoreOwn ? { absent: state.absent, swaps: state.swaps.map(x => x === sw ? { ...x, mode: 'chain' } : x) } : state, skip);
+    const cov = new Map(); // المؤمّنين: وقت التأمين يعتبر مشغول وما يتحرك
+    state.rows.forEach(r => { if (!r.sub || isE(r.sub) || (r.absent === sw.a && items.some(i => i.s === r.slot))) return; cov.set(r.sub, [...(cov.get(r.sub) || []), ivOf(r.slot, r.c)]); });
+    // اللي داخلين في تبديل ثاني اليوم ما ندخلهم في السلسلة (عشان ما يتلخبط تبديلهم المعتمد)
+    const inSwap = new Set();
+    state.swaps.forEach(x => x.items.forEach(i => { if (!i.b || skip.has(i)) return; inSwap.add(x.a); inSwap.add(i.b); }));
+    return { ctx, cov, inSwap };
+  }
+  // items: حصص صاحب الطلب اللي لازم تتحرك. want: {حصة: الحصة اللي لازم يروح لها} (قلب حصتين = إجباري)
+  function findChains(sw, items, opt = {}) {
+    const { ctx, cov, inSwap } = chainBase(sw, items, !!opt.force);
+    const a = sw.a, max = opt.max || chainMax(), want = opt.want || {}, force = !!opt.force;
+    const hist = historyCounts(date);
+    const vacate = force ? [] : items.map(i => ivOf(i.s, i.c)); // الحصص اللي لازم تفضى عند صاحب الطلب
+    const added = new Map(), removed = new Set(), moves = [], out = [], seen = new Set();
+    let nodes = 0;
+    const K = (t, s) => t + '|' + s;
+    const occ = (t, s) => added.has(K(t, s)) ? added.get(K(t, s)) : removed.has(K(t, s)) ? null : ctx.cell(t, s);
+    const orig = (t, s) => { if (added.has(K(t, s)) || removed.has(K(t, s))) return null; const c = ctx.cell(t, s); return c && !c.swap && !NON_TEACHING.has(c.t) ? c : null; };
+    // يقدر ياخذ حصة في هالوقت؟ (حضور فقط — التعارض مع حصصه يتحسب بعدين)
+    // حصة أصلية عنده انشالت بتبديل ثاني: وقتها محجوز لذاك التبديل
+    const heldByOther = (t, iv) => SLOT_ORDER.some(s => { const o = byId[t].cells[`${ctx.d}-${s}`]; if (!o || isMeeting(o) || removed.has(K(t, s))) return false; const cur = ctx.cell(t, s); return (!cur || cur.swap) && overlap(ivOf(s, o.c), iv); });
+    const canTake = (t, iv) => !heldByOther(t, iv) && presentOn(byId[t], ctx.d) && !ctx.absAt(t, iv) && !ctx.isOutIv(t, iv) && !(cov.get(t) || []).some(x => overlap(x, iv)) && !(t === a && vacate.some(x => overlap(x, iv)));
+    // التعارضات: {dead} أو قائمة حصص أصلية لازم تتحرك + عدد الاجتماعات
+    function conflicts() {
+      const need = [], ks = new Set(); let meet = 0;
+      for (const [k, cell] of added) {
+        const [t, s] = k.split('|'), iv = ivOf(s, cell.c);
+        if (!canTake(t, iv)) return null;
+        for (const s3 of SLOT_ORDER) {
+          if (s3 === s) { const o = removed.has(k) ? null : ctx.cell(t, s); if (o) { if (isMeeting(o)) meet++; else if (!o.swap && !NON_TEACHING.has(o.t)) { if (!ks.has(k)) { ks.add(k); need.push({ t, s, cell: o }); } } else return null; } continue; }
+          const c3 = occ(t, s3); if (!c3 || !overlap(ivOf(s3, c3.c), iv)) continue;
+          if (added.has(K(t, s3))) return null;           // حصتين داخلات بنفس الوقت
+          if (isMeeting(c3)) { meet++; continue; }
+          if (c3.swap || NON_TEACHING.has(c3.t)) return null; // مراقبة/تطوير مهني/تبديل ثاني: ما يتحرك
+          if (!ks.has(K(t, s3))) { ks.add(K(t, s3)); need.push({ t, s: s3, cell: c3 }); }
+        }
+      }
+      return { need, meet };
+    }
+    function partners(t, s, cell) {
+      const res = [];
+      for (const v of T) {
+        // اللي عنده تأمين اليوم ما ندخله في السلسلة (نفس قاعدة التبديل المباشر)
+        if (v.id === t || v.id === a || !presentOn(v, ctx.d) || inSwap.has(v.id) || (cov.has(v.id) && !opt.validate)) continue;
+        for (const s2 of TEACH_SLOTS) {
+          if (s2 === s || (t === a && want[s] && want[s] !== s2)) continue;
+          const c2 = orig(v.id, s2);
+          if (!c2 || c2.c !== cell.c) continue;
+          res.push({ u: t, s, v: v.id, s2, c: cell.c, t: cell.t, t2: c2.t });
+        }
+      }
+      return res;
+    }
+    const apply = m => { if (added.has(K(m.u, m.s2)) || added.has(K(m.v, m.s))) return false; removed.add(K(m.u, m.s)); removed.add(K(m.v, m.s2)); added.set(K(m.u, m.s2), { c: m.c, t: m.t, swap: true }); added.set(K(m.v, m.s), { c: m.c, t: m.t2, swap: true }); moves.push(m); return true; };
+    const undo = m => { moves.pop(); removed.delete(K(m.u, m.s)); removed.delete(K(m.v, m.s2)); added.delete(K(m.u, m.s2)); added.delete(K(m.v, m.s)); };
+    const todo0 = items.map(i => ({ t: a, s: i.s, cell: ctx.cell(a, i.s) || { c: i.c, t: i.t } }));
+    function dfs() {
+      if (++nodes > 40000 || out.length >= 300) return;
+      const cf = conflicts(); if (!cf) return;
+      const pend = todo0.filter(x => !removed.has(K(x.t, x.s)));
+      const need = [...pend, ...cf.need.filter(x => !pend.some(p => p.t === x.t && p.s === x.s))];
+      if (!need.length) {
+        const key = moves.map(m => [m.u, m.s, m.v, m.s2].join(',')).sort().join(';');
+        if (seen.has(key)) return; seen.add(key);
+        const who = new Set(moves.flatMap(m => [m.u, m.v]));
+        const wantMiss = items.filter(i => i.want && !moves.some(m => m.u === a && m.s === i.s && m.s2 === i.want)).length;
+        out.push({ moves: moves.map(m => ({ ...m })), meet: cf.meet, key: [moves.length, wantMiss, cf.meet, who.size, [...who].filter(x => x !== a).reduce((n, x) => n + (hist.swB[x] || 0), 0), moves.reduce((n, m) => n + Math.abs(slotIdx(m.s) - slotIdx(m.s2)), 0)] });
+        return;
+      }
+      if (moves.length >= max) return;
+      // اللي لازم يتحرك وما له إلا شركاء قليلين أول
+      const x = need[0];
+      for (const m of partners(x.t, x.s, x.cell)) { if (!apply(m)) continue; dfs(); undo(m); if (nodes > 40000) return; }
+    }
+    dfs();
+    return out.sort((x, y) => sortKey(x.key, y.key) || x.moves.map(m => nm(m.v)).join().localeCompare(y.moves.map(m => nm(m.v)).join(), 'ar'));
+  }
+  // يحذف السلسلة من اليوم. toCover: الحصة الأصلية تروح للتأمين بدل ما تنعاد تلقائي
+  function dropChain(cid, toCover) {
+    state.swaps = state.swaps.filter(x => !(x.mode === 'chain' && x.chain === cid));
+    state.swaps.forEach(x => x.items.forEach(i => { if (i.chain === cid) { Object.assign(i, { b: '', s2: '', t2: '', m: !!toCover, none: !!toCover }); delete i.chain; delete i.chainN; if (toCover) i.noChain = true; } }));
+  }
+  // يطبّق سلسلة: الحركات اللي من صاحب الطلب تنحط على حصصه، والباقي سجلات «حلقة» مستقلة
+  function applyChain(sw, items, ch, manual) {
+    const cid = `${sw.a}_${items.map(i => i.s).join('-')}`;
+    items.forEach(i => { if (i.chain) dropChain(i.chain, false); });
+    dropChain(cid, false);
+    for (const m of ch.moves) {
+      const it = m.u === sw.a && items.find(i => i.s === m.s);
+      if (it) { Object.assign(it, { b: m.v, s2: m.s2, t2: m.t2, chain: cid, chainN: ch.moves.length, m: !!manual || !!it.m, none: false }); delete it.noChain; continue; }
+      state.swaps.push({ a: m.u, mode: 'chain', stay: true, chain: cid, root: sw.a, reason: `تبديل متسلسل لـ ${nm(sw.a)}`, items: [{ s: m.s, c: m.c, t: m.t, b: m.v, s2: m.s2, t2: m.t2, chain: cid, m: true }] });
+    }
+    return cid;
+  }
+  // السلسلة الحالية: صحيحة للحين؟ (بعد أي غياب أو تغيير)
+  function chainOk(cid) {
+    const its = chainItems(cid); if (!its.length) return false;
+    const rootSw = state.swaps.find(x => x.mode !== 'chain' && x.items.some(i => i.chain === cid)); if (!rootSw) return false;
+    const mine = rootSw.items.filter(i => i.chain === cid);
+    const moves = state.swaps.flatMap(x => x.items.filter(i => i.chain === cid && i.b).map(i => ({ u: x.a, s: i.s, v: i.b, s2: i.s2 })));
+    if (moves.length !== its.length || moves.length !== (mine[0] && mine[0].chainN)) return false;
+    const want = rootSw.reorder ? Object.fromEntries(mine.map(i => [i.s, i.s2])) : {};
+    const key = moves.map(m => [m.u, m.s, m.v, m.s2].join(',')).sort().join(';');
+    return findChains(rootSw, mine, { max: moves.length, want, force: !!rootSw.reorder, validate: true }).some(c => c.moves.map(m => [m.u, m.s, m.v, m.s2].join(',')).sort().join(';') === key);
+  }
+  // نص السلسلة: الخطوات + جدول كل معلم بعدها (يوصل للمعلمين في التطبيق)
+  function chainInfo(cid) {
+    const rootSw = state.swaps.find(x => x.mode !== 'chain' && x.items.some(i => i.chain === cid));
+    const moves = state.swaps.flatMap(x => x.items.filter(i => i.chain === cid && i.b).map(i => ({ u: x.a, s: i.s, v: i.b, s2: i.s2, c: i.c })));
+    const sn = s => SLOT_NAME[s] || s, short = id => nm(id).replace(/^أ\.\s*/, '');
+    const steps = moves.map((m, k) => `${arNum(k + 1)}) ${short(m.u)} ↔ ${short(m.v)} في صف ${m.c}: ${short(m.v)} يدخل الحصة ${sn(m.s)}، و${short(m.u)} يدخل الحصة ${sn(m.s2)}`);
+    // جدول كل معلم: لكل حصة تغيّرت عنده — وش كان ووش صار
+    const ch = {};
+    const at = (t, s) => ((ch[t] = ch[t] || {})[s] = ch[t][s] || {});
+    moves.forEach(m => {
+      at(m.u, m.s).out = { c: m.c, who: m.v }; at(m.u, m.s2).in = { c: m.c, who: m.v };
+      at(m.v, m.s2).out = { c: m.c, who: m.u }; at(m.v, m.s).in = { c: m.c, who: m.u };
+    });
+    const per = {};
+    Object.entries(ch).forEach(([t, ss]) => {
+      per[t] = Object.keys(ss).sort((x, y) => slotIdx(x) - slotIdx(y)).map(s => {
+        const { in: i, out: o } = ss[s];
+        if (i && o) return `الحصة ${sn(s)}: تدخل صف ${i.c} بدل صف ${o.c}`;
+        if (i) return `الحصة ${sn(s)}: تدخل صف ${i.c} (كانت فاضية عندك)`;
+        return `الحصة ${sn(s)}: صارت فاضية — صف ${o.c} يدخله ${short(o.who)}`;
+      });
+    });
+    return { id: cid, n: moves.length, root: rootSw ? rootSw.a : '', rootName: rootSw ? nm(rootSw.a) : '', steps, per };
+  }
+  function chainHTML(ch, sw) {
+    const short = id => esc(nm(id).replace(/^أ\.\s*/, ''));
+    return `<ol class="ch-steps">${ch.moves.map(m => `<li><b>${short(m.u)}</b> ⇄ <b>${short(m.v)}</b> · صف ${codeHTML(m.c)}<small>${short(m.v)} يدخل ${SLOT_NAME[m.s]} — و${short(m.u)} يدخل ${SLOT_NAME[m.s2]}</small></li>`).join('')}</ol>${ch.meet ? '<p class="ch-warn">⚠️ فيها اجتماع (تنبيه بس، ما يمنع)</p>' : ''}`;
+  }
   function resolveSwaps() {
     const hist = historyCounts(date);
+    // السلاسل أول: اللي ما عادت صحيحة (غياب جديد، تغيير…) تنحل وترجع حصتها للتوزيع العادي
+    const cids = [...new Set(state.swaps.flatMap(x => x.items.map(i => i.chain)).filter(Boolean))];
+    cids.forEach(cid => { if (!chainOk(cid)) dropChain(cid, false); });
+    const loose = [];
     for (const sw of state.swaps) {
+      if (sw.mode === 'chain') continue;
       for (const it of sw.items) {
+        if (it.chain) continue;
         const opts = swapOptions(sw, it, hist);
         const ok = it.b && opts.find(o => o.b === it.b && o.s2 === it.s2);
         if (ok) { it.t2 = ok.t2; continue; }
@@ -537,9 +712,19 @@
         if (db.settings.swapMode === 'manual' && !it.m) { Object.assign(it, { b: '', s2: '', t2: '' }); continue; }
         const best = opts[0];
         Object.assign(it, best ? { b: best.b, s2: best.s2, t2: best.t2 } : { b: '', s2: '', t2: '' });
+        if (!best) loose.push([sw, it]);
       }
     }
+    // «تلقائي قبل التأمين»: الحصة اللي ما لها تبديل مباشر يجرّب لها النظام تبديل متسلسل
+    // الأيام اللي فاتت ما تتغيّر لحالها لو فتحها المدير المساعد
+    if (chainMode() === 'auto' && date >= isoOf(new Date())) for (const [sw, it] of loose) {
+      if (it.b || it.none || it.noChain || (sw.reorder)) continue;
+      if (ctxAbsentFull(sw.a)) continue;
+      const ch = findChains(sw, [it])[0];
+      if (ch && ch.moves.length > 1) applyChain(sw, [it], ch, false);
+    }
   }
+  const ctxAbsentFull = a => { const c = context(); return c.absentSet.has(a) && !c.partAbs(a); };
 
   // ---------------- التأمين ----------------
   function needs(ctx) {
@@ -754,7 +939,8 @@
 
   const RANK = ['الأول', 'الثاني', 'الثالث', 'الرابع'];
   function renderModes() {
-    document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', db.settings[b.dataset.key] === b.dataset.mode));
+    document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', (db.settings[b.dataset.key] || (b.dataset.key === 'chainMode' ? 'manual' : '')) === b.dataset.mode));
+    if ($('#setChainMax')) $('#setChainMax').value = String(chainMax());
     $('#coverModeNote').textContent = db.settings.coverMode === 'manual' ? 'اختر لكل حصة من المرتّبين حسب الأولوية (الأول هو الأنسب).' : 'النظام يختار الأنسب تلقائيًا، وتقدر تغيّر أي حصة بضغطة.';
     $('#swapModeNote').textContent = db.settings.swapMode === 'manual' ? 'اختر البديل لكل حصة من المرتّبين حسب الأولوية.' : 'النظام يختار أنسب بديل تلقائيًا، وتقدر تغيّره.';
   }
@@ -851,11 +1037,11 @@
 
   // ---------------- العرض: التبديل ----------------
   // وقت الخروج: من بداية حصة إلى ما قبل حصة الرجوع (أو نهاية الدوام)
-  let swDraft = { a: '', from: '', to: 'end', mode: 'from', picks: [] };
+  let swDraft = { a: '', from: '', to: 'end', mode: 'from', picks: [] }, chainCache = null;
   const newDraft = (a = '', mode = 'from') => ({ a, from: '', to: 'end', mode, picks: [] });
   function renderSwapForm() {
     const ctx = context();
-    const busyA = new Set(state.swaps.map(s => s.a));
+    const busyA = new Set(state.swaps.filter(s => s.mode !== 'chain').map(s => s.a));
     const opts = deptOrder.map(dep => {
       const ts = T.filter(t => t.dept === dep && presentOn(t, ctx.d) && (!ctx.absentSet.has(t.id) || ctx.partAbs(t.id)) && !busyA.has(t.id));
       return ts.length ? `<optgroup label="${esc(dep)}">${ts.map(t => `<option value="${t.id}" ${t.id === swDraft.a ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>` : '';
@@ -904,15 +1090,23 @@
   function renderSwaps() {
     $('#swapBar').hidden = !state.swaps.length;
     const hist = historyCounts(date);
+    const cm = chainMode();
     $('#swapList').innerHTML = state.swaps.map((sw, si) => {
+      if (sw.mode === 'chain') return '';
       const when = swWhen(sw);
       const rows = sw.items.map((it, ii) => {
+        if (it.chain) {
+          const info = chainInfo(it.chain), mv = state.swaps.flatMap(x => x.items.filter(i => i.chain === it.chain && i.b).map(i => ({ u: x.a, s: i.s, v: i.b, s2: i.s2, c: i.c })));
+          if (sw.items.filter(i => i.chain === it.chain)[0] !== it) return '';
+          return `<tr class="pair-a chain-row"><td data-l="الصف">${codeHTML(it.c)}</td><td class="per" data-l="الحصة">${slotLabel(it.s, it.c)}</td><td data-l="المعلم"><span class="role-tag ch">🔗 تبديل متسلسل · ${arNum(info.n)} تحريكات</span>${chainHTML({ moves: mv })}<div class="btn-row"><button class="btn sm" data-chfind="${si}|${ii}">🔎 بدائل أخرى</button><button class="btn sm danger" data-chdrop="${esc(it.chain)}">إلغاء المتسلسل (تروح للتأمين)</button></div><div class="ch-pick" id="chp-${si}-${ii}"></div></td></tr>`;
+        }
         const all = swapOptions(sw, it, hist);
         const top = all.filter(o => !o.covering).slice(0, 4);
         const picks = top.length ? `<div class="picks">${top.map((o, k) => `<button class="pick ${o.b === it.b && o.s2 === it.s2 ? 'on' : ''}" data-swpick="${si}|${ii}" data-v="${o.b}|${o.s2}"><span class="rk">${RANK[k]}</span>${esc(nm(o.b).replace(/^أ\.\s*/, ''))} <small>(${SLOT_NAME[o.s2]})</small>${k === 0 ? '<i>الأنسب</i>' : ''}</button>`).join('')}</div>` : '';
         const opts = all.map(o => `<option value="${o.b}|${o.s2}" ${o.b === it.b && o.s2 === it.s2 ? 'selected' : ''}>${esc(nm(o.b))}${o.covering ? ' (عنده تأمين اليوم)' : ''}</option>`).join('');
         const sel = `<select data-sw="${si}" data-it="${ii}" aria-label="من يدخل الحصة ${SLOT_NAME[it.s]}"><option value="" ${!it.b && !it.none ? 'selected' : ''}>${db.settings.swapMode === 'manual' && !it.none ? '— اختر البديل —' : '— للتأمين —'}</option>${db.settings.swapMode === 'manual' ? `<option value="__cover" ${it.none ? 'selected' : ''}>— بدون تبديل (يدخل التأمين) —</option>` : ''}${opts}</select>`;
-        const why = !all.length ? `<div class="sw-why"><b>ما فيه تبديل صحيح لهذي الحصة${state.rows.some(r => r.absent === sw.a && r.slot === it.s) ? '، فدخلت جدول التأمين' : ''}.</b> السبب من الجدول:<ul>${noSwapWhy(sw, it).map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '';
+        const chBtn = !all.length && cm !== 'off' ? `<div class="btn-row"><button class="btn sm ch-find" data-chfind="${si}|${ii}">🔗 ابحث عن تبديل متسلسل</button></div><div class="ch-pick" id="chp-${si}-${ii}"></div>` : '';
+        const why = !all.length ? `<div class="sw-why"><b>ما فيه تبديل مباشر لهذي الحصة${state.rows.some(r => r.absent === sw.a && r.slot === it.s) ? '، فدخلت جدول التأمين' : ''}.</b> السبب من الجدول:<ul>${noSwapWhy(sw, it).map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>${chBtn}` : '';
         const first = `<tr class="${it.b ? 'pair-a' : 'missing'}"><td rowspan="${it.b ? 2 : 1}" data-l="الصف">${codeHTML(it.c)}</td><td class="per" data-l="الحصة">${slotLabel(it.s, it.c)}</td><td data-l="المعلم">${it.b ? '<span class="role-tag">البديل</span>' : ''}${picks}${sel}${why}</td></tr>`;
         const second = it.b ? `<tr class="pair-b"><td class="per" data-l="الحصة">${slotLabel(it.s2, it.c)}</td><td data-l="المعلم"><span class="role-tag">المستأذن</span><b>${esc(nm(sw.a))}</b></td></tr>` : '';
         return first + second;
@@ -948,7 +1142,7 @@
         const its = sw.items.filter(it => it.b);
         const n = its.length;
         return its.map((it, i) => `<tr${i === 0 ? ' class="pair"' : ''}><td>${arNum(++m)}</td>
-          ${i === 0 ? `<td class="nm" rowspan="${n}">${esc(nm(sw.a))}</td>` : ''}<td>${codeHTML(it.c)}</td><td class="per-cell">${slotLabel(it.s2, it.c)}</td>${i === 0 ? `<td class="sig" rowspan="${n}"></td>` : ''}
+          ${i === 0 ? `<td class="nm" rowspan="${n}">${esc(nm(sw.a))}${sw.mode === 'chain' || it.chain ? '<br><small>🔗 تبديل متسلسل</small>' : sw.reorder ? '<br><small>🔁 قلب حصتين</small>' : ''}</td>` : ''}<td>${codeHTML(it.c)}</td><td class="per-cell">${slotLabel(it.s2, it.c)}</td>${i === 0 ? `<td class="sig" rowspan="${n}"></td>` : ''}
           <td class="nm side">${esc(nm(it.b))}</td><td>${codeHTML(it.c)}</td><td class="per-cell">${slotLabel(it.s, it.c)}</td><td class="sig"></td></tr>`).join('');
       }).join('');
       body = `<table class="ps-table">
@@ -1230,7 +1424,13 @@
   });
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-mode]'); if (!b) return;
-    if (db.settings[b.dataset.key] === b.dataset.mode) return;
+    if ((db.settings[b.dataset.key] || (b.dataset.key === 'chainMode' ? 'manual' : '')) === b.dataset.mode) return;
+    if (b.dataset.key === 'chainMode') {
+      const M = { off: ['موقوف', 'ما يطلع زر البحث ولا يرتّب النظام أي تبديل متسلسل.'], manual: ['يدوي', 'يطلع لك زر «🔗 ابحث عن تبديل متسلسل» تحت الحصة اللي ما لها تبديل مباشر، وتختار أنت.'], auto: ['تلقائي قبل التأمين', 'الحصة اللي ما لها تبديل مباشر يرتّب لها النظام أقصر تبديل متسلسل بنفسه، وإذا ما فيه تروح للتأمين. تقدر تلغيه أو تغيّره.'] }[b.dataset.mode];
+      if (!(await ask(`تحويل التبديل المتسلسل إلى «${M[0]}»؟\n${M[1]}`, 'نعم، حوّل'))) return;
+      db.settings.chainMode = b.dataset.mode; persist(); cloudConfig();
+      recompute(); renderAll(); renderModes(); toast(`التبديل المتسلسل: ${M[0]}`); return;
+    }
     const what = b.dataset.key === 'coverMode' ? 'التأمين' : 'التبديل';
     if (!(await ask(b.dataset.mode === 'manual' ? `متأكد تريد تحويل ${what} إلى «يدوي»؟\nالتوزيع التلقائي ينشال، وتختار أنت لكل حصة.` : `متأكد تريد تحويل ${what} إلى «تلقائي»؟\nالبرنامج يوزّع الحصص اللي ما اخترتها بنفسك.`, 'نعم، حوّل'))) return;
     db.settings[b.dataset.key] = b.dataset.mode; persist(); cloudConfig();
@@ -1271,9 +1471,30 @@
     else Object.assign(it, { b: '', s2: '', t2: '', m: true, none: true });
     afterChange();
   });
+  $('#setChainMax').addEventListener('change', e => { db.settings.chainMax = +e.target.value; persist(); cloudConfig(); recompute(); renderAll(); toast(`حد التبديل المتسلسل: ${arNum(+e.target.value)} تحريكات`); });
   $('#btnSwapPdf').addEventListener('click', e => pdfDay(date, state, e.currentTarget, 'swap'));
   $('#btnSwapPrint').addEventListener('click', () => printDay(date, state, 'swap'));
   $('#swapList').addEventListener('click', async e => {
+    const cf = e.target.closest('[data-chfind]'), cd = e.target.closest('[data-chdrop]'), ca = e.target.closest('[data-chapply]');
+    if (cd) { if (!(await ask('إلغاء التبديل المتسلسل؟ الحصة الأصلية تروح لجدول التأمين، وكل المعلمين في السلسلة ينلغى عنهم بعد الإرسال.', 'نعم، ألغه'))) return; dropChain(cd.dataset.chdrop, true); afterChange(); return; }
+    if (cf) {
+      const [si, ii] = cf.dataset.chfind.split('|').map(Number), sw = state.swaps[si], it = sw.items[ii];
+      const box = document.getElementById(`chp-${si}-${ii}`); if (!box) return;
+      const t0 = performance.now();
+      const list = findChains(sw, [it]).filter(c => c.moves.length > 1).slice(0, 3);
+      chainCache = { si, ii, list };
+      box.innerHTML = list.length ? `<p class="hint">أفضل ${arNum(list.length)} ${list.length === 1 ? 'سلسلة' : 'سلاسل'} من الجدول (الأقل تحريكات أول):</p>` + list.map((c, k) => `<div class="ch-opt"><div class="ch-h"><b>${RANK[k]}: ${arNum(c.moves.length)} تحريكات</b><button class="btn sm primary" data-chapply="${k}">✓ اعتمد هذي</button></div>${chainHTML(c)}</div>`).join('')
+        : `<p class="sw-why">ما فيه حتى تبديل متسلسل لين ${arNum(chainMax())} تحريكات — الحصة تظل في التأمين.</p>`;
+      console.log('chain search ms', Math.round(performance.now() - t0));
+      return;
+    }
+    if (ca && chainCache) {
+      const { si, ii, list } = chainCache, sw = state.swaps[si], it = sw && sw.items[ii], ch = list[+ca.dataset.chapply];
+      if (!it || !ch) return;
+      applyChain(sw, [it], ch, true); chainCache = null; afterChange();
+      toast(`🔗 تم ترتيب تبديل متسلسل (${arNum(ch.moves.length)} تحريكات) — يوصل المعلمين بعد «إرسال للمعلمين»`);
+      return;
+    }
     const p = e.target.closest('[data-swpick]');
     if (p) {
       const [si, ii] = p.dataset.swpick.split('|').map(Number), it = state.swaps[si].items[ii];
@@ -1284,7 +1505,8 @@
     const d = e.target.closest('[data-swdel]'); if (!d) return;
     const sw = state.swaps[+d.dataset.swdel];
     if (!(await ask(`إلغاء طلب ${nm(sw.a)}؟`, 'إلغاء الطلب'))) return;
-    state.swaps.splice(+d.dataset.swdel, 1);
+    sw.items.forEach(i => { if (i.chain) dropChain(i.chain, false); });
+    state.swaps = state.swaps.filter(x => x !== sw);
     afterChange();
   });
 
@@ -1384,6 +1606,7 @@
       if (!own.length) return { err: `${nm(a)} ما عنده حصص تدريس في الحصص المطلوبة (${slots.map(x => SLOT_NAME[x]).join('، ')}).` };
       const items = own.map(x => { const c = ctx.cell(a, x); return { s: x, c: c.c, t: c.t, b: '', s2: '', t2: '' }; });
       const reorder = Object.entries(want || {}).some(([k, w]) => own.includes(k) && own.includes(w));
+      if (reorder) items.forEach(i => { if (want[i.s] && own.includes(want[i.s])) i.flip = true; });
       const sw = { a, mode: 'pick', slots: own, reason: (reorder ? 'قلب حصتين — ' : '') + 'طلب المعلم: ' + reason, items, req: true, reorder };
       state.swaps.push(sw);
       const hist = historyCounts(date), pref = (prefer || '').replace(/^أ\.?\s*/, '').trim();
@@ -1396,16 +1619,35 @@
         if (best && w && best.s2 !== w) it.wantMiss = w;
         if (best) { Object.assign(it, { b: best.b, s2: best.s2, t2: best.t2, m: true, none: false }); used.add(best.b + '|' + best.s2); }
       }
+      // ما تيسّر مباشر والتبديل المتسلسل مفعّل: نجرّب سلسلة (2–4 تحريكات) قبل التأمين
+      let chained = 0;
+      // قلب حصتين لازم يكون بالضبط: صف هذي يروح لوقت تلك والعكس — غير كذا ما نعتبره نجح
+      if (reorder) sw.items.forEach(it => { if (it.b && want[it.s] && own.includes(want[it.s]) && it.s2 !== want[it.s]) Object.assign(it, { b: '', s2: '', t2: '', m: false }); });
+      if (reorder && sw.items.some(it => !it.b && want[it.s] && own.includes(want[it.s]))) sw.items.forEach(it => { if (want[it.s] && own.includes(want[it.s])) Object.assign(it, { b: '', s2: '', t2: '', m: false }); });
+      if (chainMode() !== 'off') {
+        if (reorder && sw.items.some(it => !it.b)) {
+          const ks = Object.keys(want).filter(k => own.includes(k) && own.includes(want[k]));
+          const its = sw.items.filter(i => ks.includes(i.s));
+          its.forEach(i => Object.assign(i, { b: '', s2: '', t2: '', m: false }));
+          const ch = findChains(sw, its, { want: Object.fromEntries(its.map(i => [i.s, want[i.s]])), force: true })[0];
+          if (ch) { applyChain(sw, its, ch, true); chained = ch.moves.length; }
+        } else if (!reorder) for (const it of sw.items.filter(i => !i.b)) {
+          const ch = findChains(sw, [Object.assign(it, { want: (want && want[it.s]) || undefined })])[0];
+          delete it.want;
+          if (ch && ch.moves.length > 1) { applyChain(sw, [it], ch, true); chained = Math.max(chained, ch.moves.length); }
+        }
+      }
       // قلب حصتين: لازم ينجح كامل، وإلا ما نطبّق نصه (عشان ما يصير عند المعلم صفين بنفس الوقت)
       if (reorder && sw.items.some(it => !it.b)) {
         state.swaps = state.swaps.filter(x => x !== sw); afterChange();
-        return { err: `ما تيسّر قلب الحصص لـ ${nm(a)}: ما فيه زميل يدرّس نفس الصف ويقدر يتبادل في الوقت المطلوب لكل الحصص. تقدر ترتبه بنفسك أو تعتذر عن الطلب.` };
+        return { err: `ما تيسّر قلب الحصص لـ ${nm(a)}: ما فيه زميل يدرّس نفس الصف ويقدر يتبادل في الوقت المطلوب لكل الحصص${chainMode() === 'off' ? ' (التبديل المتسلسل موقوف من الإعدادات)' : '، ولا حتى بتبديل متسلسل'}. تقدر ترتبه بنفسك أو تعتذر عن الطلب.` };
       }
       // تعذّر التبديل: الحصة تتأمّن (للضرورة) حتى لو وضع الاختيار يدوي — ما تظل الحصة بدون أحد
       sw.items.forEach(it => { if (!it.b) Object.assign(it, { b: '', s2: '', t2: '', none: true }); });
       afterChange();
       const uncovered = [];
       const res = sw.items.map(it => {
+        if (it.b && it.chain) return { ok: true, chain: true, txt: `حصتك ${SLOT_NAME[it.s]} (${it.c}) يدخلها ${nm(it.b)}، وتدخل أنت حصته ${SLOT_NAME[it.s2]} — ضمن تبديل متسلسل (${arNum(chainItems(it.chain).length)} تحريكات بين الزملاء)` };
         if (it.b) return { ok: true, txt: `حصتك ${SLOT_NAME[it.s]} (${it.c}) يدخلها ${nm(it.b)}، وتدخل أنت حصته ${SLOT_NAME[it.s2]}${it.wantMiss ? ` (ما تيسّر تبديل في ${SLOT_NAME[it.wantMiss]} اللي طلبتها)` : ''}` };
         const r = state.rows.find(x => x.absent === a && x.slot === it.s);
         if (r && r.sub && !isE(r.sub)) return { ok: true, cover: true, txt: `حصتك ${SLOT_NAME[it.s]} (${it.c}): ما تيسّر تبديل، فيؤمّنها ${nm(r.sub)}` };
@@ -1414,7 +1656,7 @@
         return { ok: false, txt: `حصتك ${SLOT_NAME[it.s]} (${it.c}): ما تيسّر تبديل ولا تأمين للحين — الإدارة بترتّبها وتبلّغك` };
       });
       const skipped = slots.filter(x => !own.includes(x)).map(x => SLOT_NAME[x]);
-      return { result: res, skipped, uncovered };
+      return { result: res, skipped, uncovered, chained };
     },
     // طلب تأمين حصص (غياب بعذر رسمي) من التطبيق: يسجّل المعلم غائبًا في حصصه المطلوبة ويوزّع التأمين بنفس القواعد
     absenceRequest(iso, a, slots, full) {
@@ -1459,7 +1701,9 @@
       return out;
     },
     openSwap() { document.querySelector('.tab[data-tab="swaps"]').click(); },
-    swapRanked(sw, it) { return swapOptions(sw, it, historyCounts(date)).filter(o => !o.covering).map(o => ({ b: o.b, s2: o.s2, t2: o.t2 })); },
+    // حصص السلسلة ما لها احتياط: لو انرفضت حلقة، السلسلة كلها تنحل (ما يصير عند أحد صفين بنفس الوقت)
+    swapRanked(sw, it) { if (it.chain) return []; return swapOptions(sw, it, historyCounts(date)).filter(o => !o.covering).map(o => ({ b: o.b, s2: o.s2, t2: o.t2 })); },
+    chainInfo,
     // يطبّق رد معلم: اعتذار (يضاف للمعتذرين) والبديل الجديد اللي اختاره التطبيق
     applyRefusal(iso, key, refused, next, sig) {
       if (iso !== date) return false;
@@ -1467,6 +1711,8 @@
       if (key.kind === 'swap') {
         const sw = state.swaps.find(x => x.a === key.absent && x.items.some(i => i.s === key.slot)); const it = sw && sw.items.find(x => x.s === key.slot);
         if (!it) return false;
+        // حلقة من تبديل متسلسل انرفضت: السلسلة كلها تنحل والحصة الأصلية تروح للتأمين (المدير المساعد يشوفها في شريط التغييرات)
+        if (it.chain && refused.includes(it.b)) { dropChain(it.chain, true); recompute(); renderAll(); return true; }
         if (sig && it.ds === sig && (it.b || '') === ((next && next.b) || '')) return false;
         if (sig) { it.ds = sig; changed = true; }
         if (next && next.b && (it.b !== next.b || it.s2 !== next.s2)) { Object.assign(it, { b: next.b, s2: next.s2, t2: next.t2 || '', m: true, none: false }); changed = true; }

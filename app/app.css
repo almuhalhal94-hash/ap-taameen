@@ -315,3 +315,20 @@ button,a,[data-p]{touch-action:manipulation}
 .rw-ch button:disabled{opacity:.35}
 .rw-ch button.own{border-style:dashed}
 .rq-hint{font-size:.76rem;color:var(--muted);margin:4px 0 0;line-height:1.6}
+/* نوع طلب التبديل: مع زميل / أقلب حصتين عندي */
+.rq-kind{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 8px}
+.rq-kind button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:11px 6px;border-radius:14px;border:1.5px solid var(--line);background:var(--surface2);color:var(--ink);font:inherit;cursor:pointer;min-height:58px}
+.rq-kind button b{font-size:.92rem}
+.rq-kind button small{font-size:.72rem;color:var(--muted)}
+.rq-kind button.on{border-color:var(--gold);background:rgba(226,180,90,.16)}
+.rq-kind button.on b{color:var(--gold2)}
+.rq-self{background:rgba(226,180,90,.08);border:1px solid rgba(226,180,90,.35);border-radius:14px;padding:10px 12px;margin:-4px 0 10px;display:grid;gap:7px}
+.rq-self .sf-row{display:flex;align-items:center;gap:8px;font-size:.92rem}
+.rq-self .sf-from{color:var(--muted)}
+.rq-self .sf-arr{color:var(--gold)}
+.rq-self b{color:var(--gold2)}
+.rq-self .rq-hint{margin:2px 0 0}
+.rq-chain,.chain-box{display:grid;gap:2px;margin-top:8px;padding:7px 10px;border-radius:12px;background:rgba(120,160,255,.08);border:1px solid rgba(120,160,255,.3);font-size:.84rem}
+.rq-chain b,.chain-box b{color:#bcd0ff;font-size:.86rem}
+.chain-box small{color:var(--muted);font-size:.75rem}
+.chain-box{font-size:.78rem;margin-top:6px}
